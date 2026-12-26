@@ -1,0 +1,252 @@
+local limits = Luma.Limits
+local registry = {}
+local clients,libraries = {},{}
+local budget=CreateConVar("luma_budget_kib","128",FCVAR_ARCHIVE,
+    "Total package payload KiB per 100 ms, shared round-robin",16,1024)
+local watch=CreateConVar("luma_watch","0",FCVAR_NONE,"Watch web files for changes during development",0,1)
+local function config(cfg)
+    assert(istable(cfg) and isstring(cfg.root) and cfg.root:match("^web/[a-z0-9_./%-]+$")
+        and not cfg.root:find("..",1,true) and not cfg.root:find("//",1,true),"expected a web/ directory")
+    for _,key in ipairs({"scripts","styles","requires"}) do
+        local list=cfg[key] or {}
+        assert(istable(list) and #list<=64 and table.IsSequential(list),"expected an ordered "..key.." list")
+        for _,item in ipairs(list) do assert(isstring(item),"expected a string in "..key) end
+    end
+    return table.Copy(cfg)
+end
+function Luma.Library(id,cfg)
+    assert(Luma.ValidID(id) and id~="jquery","invalid or reserved library ID")
+    local lib=config(cfg)
+    assert(not libraries[id] or libraries[id].root==lib.root,"duplicate library ID")
+    assert(libraries[id] or table.Count(libraries)<128,"too many libraries")
+    libraries[id]=lib
+end
+local function resolve(cfg)
+    local order,seen,visiting={},{},{}
+    local jquery=cfg.jquery==true
+    local function visit(id)
+        if seen[id] then return end
+        if id=="jquery" then jquery=true return end
+        local lib=libraries[id]
+        assert(lib,"missing library "..id)
+        assert(not visiting[id],"circular dependency at "..id)
+        visiting[id]=true
+        for _,dep in ipairs(lib.requires or {}) do visit(dep) end
+        visiting[id],seen[id]=nil,true
+        order[#order+1]=lib
+    end
+    for _,id in ipairs(cfg.requires or {}) do visit(id) end
+    order[#order+1]=cfg
+    return order,jquery
+end
+local function stamp(path)
+    return file.Time(path,"GAME").."/"..file.Size(path,"GAME")
+end
+local chunkKiB=CreateConVar("luma_chunk_kib","16",FCVAR_ARCHIVE,
+    "KiB sent to each downloading client every 100 ms",1,16)
+for _,name in ipairs({"luma1.hello","luma1.catalog","luma1.get","luma1.data"}) do
+    util.AddNetworkString(name)
+end
+
+-- Only server-authored paths are read. Clients may request registered IDs only.
+local function asset(path,ext,files)
+    assert(path:match("^[%w_./%-]+$") and path:sub(1,1)~="/" and
+        not path:find("..",1,true) and path:sub(-#ext)==ext, "invalid asset path "..path)
+    assert(file.Size(path,"GAME")<=limits.html,"asset too large "..path)
+    files[path]=stamp(path)
+    local src=file.Read(path,"GAME")
+    assert(src and #src>0, "missing or empty "..path)
+    return (src:gsub("^\239\187\191",""))
+end
+
+local function build(cfg)
+    local files,total={},0
+    local order,jquery=resolve(cfg)
+    local function read(root,name,ext)
+        assert(isstring(name) and name:match("^[a-z0-9_]"),"invalid file name")
+        local src=asset(root.."/"..name,ext,files)
+        total=total+#src
+        assert(total<=limits.html,"combined assets exceed 4 MiB")
+        assert(not src:find("<!--luma:jquery-->",1,true),"reserved Luma marker")
+        return src
+    end
+    local entry=read(cfg.root,cfg.entry or "index.html",".html")
+    local head={'<meta charset="utf-8">',
+        [[<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'">]]}
+    local scripts={}
+    local function script(src)
+        assert(not src:lower():find("</script",1,true),"escape literal closing script tags in JS")
+        scripts[#scripts+1]="<script>\n"..src.."\n</script>"
+    end
+    if jquery then scripts[#scripts+1]="<!--luma:jquery-->" end
+    script(read("web/luma","runtime.js",".js"))
+    for _,part in ipairs(order) do
+        for _,path in ipairs(part.styles or {}) do
+            local css=read(part.root,path,".css")
+            assert(not css:lower():find("</style",1,true),"invalid stylesheet")
+            head[#head+1]="<style>\n"..css.."\n</style>"
+        end
+        for _,path in ipairs(part.scripts or {}) do script(read(part.root,path,".js")) end
+    end
+
+    -- Accept a body fragment or a full document. No remote page is needed.
+    if not entry:lower():find("<html[%s>]") then
+        entry="<!doctype html><html><head></head><body>"..entry.."</body></html>"
+    end
+    local _,afterHead=entry:lower():find("<head%s*[^>]*>")
+    local beforeEnd=entry:lower():find("</body%s*>")
+    assert(afterHead and beforeEnd and afterHead<beforeEnd,"entry needs a head and body")
+    local doc=entry:sub(1,afterHead)..table.concat(head)..entry:sub(afterHead+1,beforeEnd-1)
+        ..table.concat(scripts)..entry:sub(beforeEnd)
+    assert(#doc<=limits.html,"document exceeds 4 MiB")
+    local bytes=util.Compress(doc)
+    assert(bytes and #bytes<=limits.packed,"package exceeds 1 MiB compressed")
+    if #bytes>256*1024 then print("[Luma] Large UI package: "..cfg.root.." ("..#bytes.." bytes)") end
+    return {cfg=cfg,files=files,bytes=bytes,hash=util.SHA256(bytes),raw=#doc}
+end
+
+local function catalog(ply)
+    net.Start("luma1.catalog")
+    net.WriteUInt(table.Count(registry),8)
+    for id,p in pairs(registry) do
+        net.WriteString(id)
+        net.WriteString(p.hash)
+        net.WriteUInt(#p.bytes,32)
+        net.WriteBool(p.cfg.preload==true)
+        net.WriteBool(p.cfg.cache~=false)
+    end
+    net.Send(ply)
+end
+
+local function notify()
+    timer.Create("Luma.Catalog",0.1,1,function()
+        for ply,c in pairs(clients) do
+            if IsValid(ply) then
+                local job=c.job
+                if job and (not registry[job.id] or registry[job.id].hash~=job.pack.hash) then c.job=nil end
+                catalog(ply)
+            end
+        end
+    end)
+end
+
+function Luma.Register(id,cfg)
+    assert(Luma.ValidID(id),"invalid application ID")
+    assert(istable(cfg) and isstring(cfg.root),"expected a root directory")
+    assert(not registry[id] or registry[id].cfg.root==cfg.root,"duplicate application ID: "..id)
+    assert(registry[id] or table.Count(registry)<limits.apps,"too many applications")
+    local prev=registry[id]
+    local p=build(config(cfg))
+    registry[id]=p
+    if not prev or prev.hash~=p.hash or prev.cfg.preload~=cfg.preload or prev.cfg.cache~=cfg.cache then
+        notify()
+    end
+    print(("[Luma] %s: %d raw, %d packed"):format(id,p.raw,#p.bytes))
+    return p.hash
+end
+
+function Luma.Unregister(id)
+    if not registry[id] then return false end
+    registry[id]=nil
+    notify()
+    return true
+end
+
+net.Receive("luma1.hello",function(bits,ply)
+    if bits>8 then return end
+    local c=clients[ply] or {}
+    if (c.hello or 0)>RealTime() then return end
+    clients[ply]=c
+    c.hello=RealTime()+1
+    c.job=nil
+    catalog(ply)
+end)
+net.Receive("luma1.get",function(bits,ply)
+    local c=clients[ply]
+    if bits<66*8 or bits>1024 or not c or c.job or (c.nextGet or 0)>RealTime() then return end
+    c.nextGet=RealTime()+0.01
+    local id,hash=net.ReadString(),net.ReadString()
+    local p=registry[id]
+    if not p or p.hash~=hash then return end
+    c.job={id=id,pack=p,offset=0}
+end)
+hook.Add("PlayerDisconnected","Luma.Cleanup",function(ply) clients[ply]=nil end)
+
+-- Each client has one transfer and gets at most one slice per tick.
+local cursor=0
+timer.Create("Luma.Stream",0.10,0,function()
+    local active={}
+    for ply,c in pairs(clients) do
+        if not IsValid(ply) then clients[ply]=nil
+        elseif c.job then active[#active+1]=ply end
+    end
+    if #active==0 then return end
+    table.sort(active,function(a,b) return a:EntIndex()<b:EntIndex() end)
+    local first=1
+    for i,ply in ipairs(active) do
+        if ply:EntIndex()>cursor then first=i break end
+    end
+    local remaining=budget:GetInt()*1024
+    for i=0,#active-1 do
+        if remaining<1024 then break end
+        local ply=active[1+(first+i-1)%#active]
+        local c=clients[ply]
+        local job=c.job
+        local p=registry[job.id]
+        cursor=ply:EntIndex()
+        if not p or p.hash~=job.pack.hash then c.job=nil
+        else
+            local size=math.min(chunkKiB:GetInt()*1024,limits.chunk,remaining)
+            local bytes=p.bytes:sub(job.offset+1,job.offset+size)
+            net.Start("luma1.data")
+            net.WriteString(job.id)
+            net.WriteString(p.hash)
+            net.WriteUInt(job.offset,32)
+            net.WriteUInt(#bytes,16)
+            net.WriteData(bytes,#bytes)
+            net.Send(ply)
+            job.offset=job.offset+#bytes
+            remaining=remaining-#bytes
+            if job.offset==#p.bytes then c.job=nil end
+        end
+    end
+end)
+
+local failed={}
+local function refresh(only)
+    local changed=false
+    for id,p in pairs(registry) do
+        if not only or only==id then
+            local ok,candidate=pcall(build,p.cfg)
+            if not ok then
+                if failed[id]~=candidate then print("[Luma] Keeping "..id..": "..tostring(candidate)) end
+                failed[id]=candidate
+            else
+                failed[id]=nil
+                registry[id]=candidate
+                if p.hash~=candidate.hash then
+                    changed=true
+                    print("[Luma] Updated "..id)
+                end
+            end
+        end
+    end
+    if changed then notify() end
+end
+concommand.Add("luma_refresh",function(ply,_,args)
+    if not IsValid(ply) then refresh(args[1]) end
+end)
+concommand.Add("luma_packages",function(ply)
+    if IsValid(ply) then return end
+    for id,p in SortedPairs(registry) do
+        print(("[Luma] %-24s %d files  %d raw  %d packed  %s"):format(id,table.Count(p.files),p.raw,#p.bytes,p.hash:sub(1,12)))
+    end
+end)
+timer.Create("Luma.Watch",1,0,function()
+    if not watch:GetBool() then return end
+    for id,p in pairs(registry) do
+        for path,old in pairs(p.files) do
+            if stamp(path)~=old then refresh(id) break end
+        end
+    end
+end)
