@@ -1,5 +1,10 @@
 # Release notes
 
+## 0.5.3-alpha.1 · December 26, 2026
+
+- Reopening a retained shared window is now about as quick as a native one when no other shared window is open. Before, new content often waited an extra browser frame, up to 17 ms.
+- Update client and server together and reload the map.
+
 ## 0.5.2-alpha.1 · December 26, 2026
 
 - Added `app:Prepare()`, `app:IsPrepared()` and the `prepare=true` window option. A prepared window loads and paints out of sight, so its first open takes about as long as a reopen.

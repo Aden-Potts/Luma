@@ -1,4 +1,4 @@
-# Luma 0.5.2-alpha.1
+# Luma 0.5.3-alpha.1
 
 Build a Garry's Mod UI with separate HTML, CSS and JavaScript files. The server packages registered assets in memory. No npm, build tool or web host is required.
 

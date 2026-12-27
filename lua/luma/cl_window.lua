@@ -175,8 +175,8 @@ function Luma.Trim()
     for _,app in ipairs(copy) do discard(app,"trimmed") end
 end
 -- Hides a live view and puts it under the shared retention limits.
-local function hide(app,seconds)
-    if app.desktop then Shared.Layout(app) else app.host:SetVisible(false) end
+local function hide(app,seconds,closing)
+    if app.desktop then Shared.Layout(app,false,closing) else app.host:SetVisible(false) end
     app.hiddenAt=SysTime()
     if seconds then app.expiresAt=app.hiddenAt+seconds end
     hidden[#hidden+1]=app
@@ -198,7 +198,7 @@ function App:Close()
     self.drag=nil
     local policy=self.options.retain
     if policy and policy~=0 and self.ready and IsValid(self.host) and IsValid(self.web) then
-        hide(self,isnumber(policy) and policy or nil)
+        hide(self,isnumber(policy) and policy or nil,true)
     else release(self) end
     hook.Run("LumaClosed",self)
     return self

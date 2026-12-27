@@ -24,7 +24,7 @@ local function send(d,key,op,json)
 end
 local function geometry(app,focus)
     return util.TableToJSON({x=app.x,y=app.y,w=app.w,h=app.h,
-        visible=app.visible==true,ahead=(app.preparing or app.prepared)==true,input=app.interactive,focus=focus==true})
+        visible=app.visible==true,ahead=(app.preparing or app.prepared)==true,linger=app.lingering==true,input=app.interactive,focus=focus==true})
 end
 local function refresh(d,focus)
     local panel=d.panel
@@ -35,6 +35,15 @@ local function refresh(d,focus)
         if v.visible then
             visible=true
             input=input or v.interactive
+        end
+    end
+    -- Another view is about to show. Hide the one that was left drawn first.
+    if visible then
+        for _,v in pairs(d.views) do
+            if v.lingering then
+                v.lingering=nil
+                if not v.visible then send(d,v.route,"layout",geometry(v)) end
+            end
         end
     end
     -- Stay mounted but transparent while the only views are being prepared.
@@ -49,11 +58,18 @@ local function refresh(d,focus)
     panel:SetKeyboardInputEnabled(input)
     d.input=input
 end
-function Shared.Layout(app,focus)
+function Shared.Layout(app,focus,closing)
     local d=app.desktop
     if not d then return end
     bounds(d.panel)
     refresh(d,focus and app.visible and app.interactive)
+    -- Any change to the shell costs a browser frame, and new content waits for the
+    -- next one. When the last visible view closes, hiding the panel is enough. Its
+    -- frame stays drawn, so reopening it is as quick as a native window.
+    if closing then
+        app.lingering=true
+        for _,v in pairs(d.views) do if v.visible then app.lingering=nil end end
+    end
     if app.mounted then send(d,app.route,"layout",geometry(app,focus)) end
 end
 function Shared.Packet(app,prefix,safe)
@@ -90,7 +106,7 @@ function Shared.Detach(app)
     if not d then return end
     local key=app.route
     d.views[key]=nil
-    app.route,app.desktop,app.mounted,app.sharedDoc=nil,nil,nil,nil
+    app.route,app.desktop,app.mounted,app.sharedDoc,app.lingering=nil,nil,nil,nil,nil
     if next(d.views) then
         if not d.closing then
             send(d,key,"drop")

@@ -20,7 +20,8 @@
   function focus(v) {
     if (!v.input || !v.visible) return;
     active = v;
-    v.frame.style.zIndex = String(++top);
+    // Raising the top frame again would repaint the shell for nothing.
+    if (!top || Number(v.frame.style.zIndex) !== top) v.frame.style.zIndex = String(++top);
     if (document.activeElement !== v.frame) v.frame.focus();
   }
   function restoreFocus() {
@@ -41,8 +42,9 @@
     v.visible = p.visible;
     v.ahead = p.ahead === true;
     v.input = p.input;
-    // Hidden frames keep their layout, so showing one again only needs a paint.
-    s.visibility = v.visible ? "visible" : "hidden";
+    // Hidden frames keep their layout. A lingering frame also stays drawn while
+    // the whole browser is hidden, and Lua hides it before showing another view.
+    s.visibility = v.visible || p.linger === true ? "visible" : "hidden";
     s.pointerEvents = v.input ? "auto" : "none";
     v.frame.tabIndex = v.input ? 0 : -1;
     if (active === v && (!v.visible || !v.input)) {
