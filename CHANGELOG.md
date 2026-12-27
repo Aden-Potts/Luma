@@ -1,5 +1,12 @@
 # Release notes
 
+## 0.5.0-alpha.1 · December 26, 2026
+
+- Added the optional `shared` renderer. Up to 16 logical windows can use one HTML panel. Native remains the default and DHTML is still available.
+- Added configurable centered workspace bounds, per-frame message routing, focus management, shared retention accounting and host diagnostics.
+- Added a two-window vanilla JS and jQuery demo and shared-browser tests in the optional companion addons.
+- The server reserves `luma_desktop` in addition to the 64 user packages. Update client and server together and reload the map.
+
 ## 0.4.2-alpha.1 · December 26, 2026
 
 - Reduced the cost of building many similar outbound JavaScript strings by varying a numeric comment at the start of each script. Both renderers keep the same JSON validation, escaping, message ordering and API. Payload counters still measure JSON bytes only.

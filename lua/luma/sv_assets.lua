@@ -131,6 +131,7 @@ local function notify()
 end
 
 function Luma.Register(id,cfg)
+    if id=="luma_desktop" then assert(not registry[id] and cfg.root=="web/luma","reserved desktop package") end
     assert(Luma.ValidID(id),"invalid application ID")
     assert(istable(cfg) and isstring(cfg.root),"expected a root directory")
     assert(not registry[id] or registry[id].cfg.root==cfg.root,"duplicate application ID: "..id)
@@ -146,6 +147,7 @@ function Luma.Register(id,cfg)
 end
 
 function Luma.Unregister(id)
+    assert(id~="luma_desktop","reserved desktop package")
     if not registry[id] then return false end
     registry[id]=nil
     notify()

@@ -19,7 +19,8 @@ local function snapshot()
         s.id,s.serial,s.queue=app.id,app.serial,#app.queue
         s.bytesQueued=app.queuedBytes
         s.width,s.height=app.w,app.h
-        s.surfaceBytes=IsValid(app.web) and app:SurfaceBytes() or 0
+        s.surfaceBytes=not app.desktop and IsValid(app.web) and app:SurfaceBytes() or 0
+        if app.desktop then s.sharedRoute=app.route end
         s.ttl=app.expiresAt and math.max(0,app.expiresAt-SysTime()) or nil
         s.status=not app:IsOpen() and "hidden" or not app:IsReady() and "loading" or app.interactive and "window" or "HUD"
         report.windows[#report.windows+1]=s

@@ -1,4 +1,4 @@
-# Luma 0.4.2-alpha.1
+# Luma 0.5.0-alpha.1
 
 Build a Garry's Mod UI with separate HTML, CSS and JavaScript files. The server packages registered assets in memory. No npm, build tool or web host is required.
 
@@ -247,3 +247,33 @@ end
 ```
 
 Use `app:On` and `Luma.request` for calls from JavaScript that need a Lua response. The page never selects arbitrary Lua functions. Reopening a retained window avoids repeated texture creation. A fresh window still creates a browser surface even with the direct bridge.
+
+## Shared windows (experimental)
+
+Use this option when several menus belong to the same workspace. The standard renderer remains the default. Sharing combines the browser texture and the input panel. Each child keeps a separate document, styles, JS state and message channel. It still needs memory and browser work. This is a single GMod HTML panel and still uses VGUI.
+
+```lua
+-- Client realm. Configure the workspace once before opening any shared views.
+Luma.Shared.SetSize(1024, 512)
+local function view(id, x)
+    return Luma.Create(id, {
+        renderer="shared", width=470, height=420,
+        x=x, y=46, draggable=true
+    })
+end
+local left = view("my_inventory", 30)
+local right = view("my_details", 524)
+left:Open()
+right:Open()
+-- Register the two packages on the server as usual.
+-- Call left:Destroy() and right:Destroy() when finished.
+```
+
+With the optional examples installed, run `luma_shared_demo` to open the vanilla JS and jQuery counters together. Run it again to close the pair.
+
+- One client-wide workspace supports up to 16 mounted or retained views. Configure it in one place. `Luma.Shared.SetSize()` restores fullscreen. Size changes require all shared views to be released. `Luma.Shared.Size()` returns the effective width and height, capped to the display. Coordinates are relative to the centered workspace. Existing drag and resize handles work inside its bounds.
+- A visible interactive view enables the host's input. The entire host rectangle can intercept game input, including transparent gaps. HUD-only workspaces turn off input. Other VGUI panels can be above or below the whole workspace. They cannot interleave with its children.
+- Prefer a compact workspace. At 2560 × 1440, fullscreen can require a padded 4096 × 2048 surface (32 MiB). A 1024 × 512 workspace uses 2 MiB for the same estimate. Closing the last view releases the host unless a view is retained. The retention budget charges the whole shared surface once if any children are retained. Large workspaces may exceed the default budget.
+- `Luma.Resources().shared` includes physical host creation and release counters, current views, dimensions, and estimated bytes while active. Window creation and release totals cover logical app views. `Luma.Profile()` reports shared texture bytes at the resource level to avoid double counting.
+- The reserved `luma_desktop` package uses normal asset delivery on demand. Package and client code must be upgraded together. Refresh the map after installing. The shared view expects the bundled JS runtime. Keep app code independent of panel internals. In particular, direct `app.web` scripting would address the parent.
+- The shell uses sandboxed frames with scripts, a per-frame MessageChannel, a per-host callback credential and a distinct route on every remount. These guard against accidental cross-talk. Use trusted packages only. Browser storage and some origin-dependent APIs may be unavailable in a sandboxed document. Hidden documents may continue running timers. A browser failure can affect the whole group. Use `renderer="native"` for independent windows or `renderer="dhtml"` for compatibility.

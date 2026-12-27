@@ -5,6 +5,23 @@
   const valid = name => typeof name === "string" && /^[A-Za-z][\w:.-]{0,63}$/.test(name)
     && !name.startsWith("luma:");
   let connected = false, serial = 0, state = Object.freeze({});
+  let port;
+  function transmit(packet) {
+    if (port) port.postMessage(packet);
+    else window.lumaNative.send(packet);
+  }
+  // Opaque-origin sandbox. Accept a single port from this frame's parent.
+  if (window.parent && window.parent !== window && window.name === "luma-view") {
+    function connect(e) {
+      if (e.source !== window.parent || e.data !== "luma-port" || e.ports.length !== 1 || port) return;
+      window.removeEventListener("message", connect);
+      port = e.ports[0];
+      port.onmessage = event => receive(event.data);
+      document.addEventListener("mousedown", () => port.postMessage(null), true);
+      window.Luma._connect();
+    }
+    window.addEventListener("message", connect);
+  }
   function publish(name, data) {
     const group = listeners.get(name);
     if (!group) return;
@@ -28,7 +45,7 @@
         (encoder ? encoder.encode(packet).length : unescape(encodeURIComponent(packet)).length) > 65536)) {
       throw new Error("Luma event too large");
     }
-    if (connected) window.lumaNative.send(packet);
+    if (connected) transmit(packet);
     else if (queue.length < 64) queue.push({packet, id});
     else throw new Error("Luma startup queue full");
   }
@@ -128,7 +145,7 @@
       connected = true;
       send("luma:ready", {});
       for (const item of queue.splice(0)) {
-        if (!item.id || pending.has(item.id)) window.lumaNative.send(item.packet);
+        if (!item.id || pending.has(item.id)) transmit(item.packet);
       }
       publish("ready");
     },

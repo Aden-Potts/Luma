@@ -53,6 +53,9 @@ local function deliver(app,json,count)
     local safe=json:gsub("\\","\\\\"):gsub("'","\\'"):gsub("\226\128\168","\\u2028"):gsub("\226\128\169","\\u2029")
     sequence=(sequence+1)%1000000
     local prefix="//"..string.reverse(tostring(sequence)).."\n"
+    if app.renderer=="shared" then
+        return Luma.Shared.Packet(app,prefix,safe)
+    end
     local script=prefix.."window.Luma._receive(JSON.parse('"..safe.."'));"
     if app.renderer=="native" then app.web:RunJavascript(script)
     else app.web:QueueJavascript(script) end
@@ -106,7 +109,8 @@ function Luma.Create(id,options)
     App.serialCounter=serial
     options=table.Copy(options or {})
     local renderer=options.renderer or (defaultRenderer:GetString()=="dhtml" and "dhtml" or "native")
-    assert(renderer=="native" or renderer=="dhtml","expected native or dhtml renderer")
+    assert(renderer=="native" or renderer=="dhtml" or renderer=="shared","unknown renderer")
+    assert(id~="luma_desktop","reserved desktop package")
     return setmetatable({id=id,serial=serial,renderer=renderer,options=options,handlers={},queue={},queuedBytes=0,
         interactive=not options.hud,generation=0,values={},stats={renderer=renderer,sent=0,received=0,bytesOut=0,
         bytesIn=0,callsOut=0,callsIn=0,rejected=0,errors=0,opens=0,resumes=0,discards=0,suppressed=0,readyMs=0}},App)

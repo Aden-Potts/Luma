@@ -1,4 +1,5 @@
 local App=Luma.Window
+local Shared=Luma.Shared
 local open={}
 local hidden={}
 local maxViews=CreateClientConVar("luma_retained_views","3",true,false,"Maximum hidden Luma views",0,32)
@@ -17,14 +18,27 @@ local function textureAxis(n)
     while size<n do size=size*2 end
     return size
 end
+local function sharedBytes()
+    local w,h=Shared.Size()
+    return textureAxis(w)*textureAxis(h)*4
+end
+local function area(app)
+    if app.renderer=="shared" then return Shared.Size() end
+    return ScrW(),ScrH()
+end
 function App:SurfaceBytes()
+    if self.renderer=="shared" then return sharedBytes() end
     if not self.w or not self.h then return 0 end
     return textureAxis(self.w)*textureAxis(self.h)*4
 end
 local function bytes(app) return app:SurfaceBytes() end
 local function hiddenBytes()
     local n=0
-    for _,app in ipairs(hidden) do n=n+bytes(app) end
+    local shared=false
+    for _,app in ipairs(hidden) do
+        if not app.desktop or not shared then n=n+bytes(app) end
+        if app.desktop then shared=true end
+    end
     return n
 end
 function Luma.Resources()
@@ -38,6 +52,8 @@ function Luma.Resources()
             if not app:IsReady() then info.loading=info.loading+1 end
         end
     end
+    info.shared=Shared.Stats()
+    if info.shared.active then info.shared.bytes=sharedBytes() end
     info.luaKiB=collectgarbage("count")
     return info
 end
@@ -57,7 +73,8 @@ local function release(app)
     app.host,app.web,app.ready,app.sent,app.drag=nil,nil,nil,nil,nil
     app.dirty=nil
     open[app]=nil
-    if IsValid(host) then host:Remove() end
+    if app.desktop then Shared.Detach(app)
+    elseif IsValid(host) then host:Remove() end
 end
 local function discard(app,reason)
     if not app.hiddenAt then return end
@@ -92,7 +109,7 @@ function App:Close()
     self.drag=nil
     local policy=self.options.retain
     if policy and policy~=0 and self.ready and IsValid(self.host) and IsValid(self.web) then
-        self.host:SetVisible(false)
+        if self.desktop then Shared.Layout(self) else self.host:SetVisible(false) end
         self.hiddenAt=SysTime()
         if isnumber(policy) then self.expiresAt=self.hiddenAt+policy end
         hidden[#hidden+1]=self
@@ -121,31 +138,35 @@ local function fail(app,why)
     hook.Run("LumaError",app,why)
 end
 function App:SetPos(x,y)
+    local sw,sh=area(self)
     self.x,self.y=math.floor(x),math.floor(y)
     if IsValid(self.host) then
-        self.x=math.Clamp(self.x,0,math.max(0,ScrW()-self.host:GetWide()))
-        self.y=math.Clamp(self.y,0,math.max(0,ScrH()-self.host:GetTall()))
-        self.host:SetPos(self.x,self.y)
+        self.x=math.Clamp(self.x,0,math.max(0,sw-self.w))
+        self.y=math.Clamp(self.y,0,math.max(0,sh-self.h))
+        if self.desktop then Shared.Layout(self) else self.host:SetPos(self.x,self.y) end
     end
     return self
 end
 function App:Resize(w,h)
+    local sw,sh=area(self)
     local o=self.options
-    self.w=math.Clamp(math.floor(w),math.min(ScrW(),math.max(1,o.minWidth or 100)),ScrW())
-    self.h=math.Clamp(math.floor(h),math.min(ScrH(),math.max(1,o.minHeight or 80)),ScrH())
+    self.w=math.Clamp(math.floor(w),math.min(sw,math.max(1,o.minWidth or 100)),sw)
+    self.h=math.Clamp(math.floor(h),math.min(sh,math.max(1,o.minHeight or 80)),sh)
     if IsValid(self.host) then
-        self.host:SetSize(self.w,self.h)
-        self:SetPos(self.x or o.x or (ScrW()-self.w)/2,self.y or o.y or (ScrH()-self.h)/2)
+        if not self.desktop then self.host:SetSize(self.w,self.h) end
+        self:SetPos(self.x or o.x or (sw-self.w)/2,self.y or o.y or (sh-self.h)/2)
     end
     if self.hiddenAt then enforce() end
     return self
 end
 function App:Center()
-    if IsValid(self.host) then self:SetPos((ScrW()-self.w)/2,(ScrH()-self.h)/2) end
+    local sw,sh=area(self)
+    if IsValid(self.host) then self:SetPos((sw-self.w)/2,(sh-self.h)/2) end
     return self
 end
 function App:Focus()
     if self:IsOpen() and self.interactive then
+        if self.desktop then Shared.Layout(self,true) return self end
         self.host:MakePopup()
         self.host:MoveToFront()
         if IsValid(self.web) then self.web:RequestFocus() end
@@ -155,6 +176,7 @@ end
 function App:SetInteractive(enable)
     self.interactive=enable==true
     self.drag=nil
+    if self.desktop then Shared.Layout(self,self.interactive) return self end
     for _,panel in ipairs({self.host,self.web~=self.host and self.web or nil}) do
         if IsValid(panel) then
             panel:SetKeyboardInputEnabled(self.interactive)
@@ -175,7 +197,8 @@ local function update(app)
     if not input.IsMouseDown(MOUSE_LEFT) or not system.HasFocus() then app.drag=nil return end
     local dx,dy=gui.MouseX()-d.x,gui.MouseY()-d.y
     if d.resize then
-        app:Resize(math.min(ScrW()-d.left,d.w+dx),math.min(ScrH()-d.top,d.h+dy))
+        local sw,sh=area(app)
+        app:Resize(math.min(sw-d.left,d.w+dx),math.min(sh-d.top,d.h+dy))
     else app:SetPos(d.left+dx,d.top+dy) end
 end
 local function mount(app,doc)
@@ -183,6 +206,16 @@ local function mount(app,doc)
         local jq=file.Read("html/js/thirdparty/jquery.js","GAME")
         if not jq or #jq==0 then return fail(app,"local jQuery unavailable") end
         doc=doc:gsub("<!%-%-luma:jquery%-%->",function() return "<script>"..jq.."\n</script>" end,1)
+    end
+    if app.desktop then
+        app.web=app.host
+        totals.created=totals.created+1
+        local route=app.route
+        timer.Create("Luma.Ready."..app.serial,20,1,function()
+            if app.route==route and not app.ready then fail(app,"shared frame timeout") end
+        end)
+        Shared.Mount(app,doc)
+        return
     end
     local native=app.renderer=="native"
     local web=native and app.host or vgui.Create("DHTML",app.host)
@@ -236,8 +269,9 @@ function App:Open()
     local wasOpen=self:IsOpen()
     self.visible=true
     if IsValid(self.host) then
-        self.host:SetVisible(true)
-        self:Focus():Flush()
+        if self.desktop then Shared.Layout(self,self.interactive)
+        else self.host:SetVisible(true) self:Focus() end
+        self:Flush()
         if not wasOpen and self:IsReady() then
             totals.resumes=totals.resumes+1
             self.stats.resumes=self.stats.resumes+1
@@ -246,8 +280,10 @@ function App:Open()
         return self
     end
     self.started=SysTime()
-    local host=vgui.Create(self.renderer=="native" and "HTML" or "EditablePanel")
-    if not IsValid(host) then fail(self,"renderer unavailable") return self end
+    local host,why
+    if self.renderer=="shared" then host,why=Shared.Acquire(self,update,fail)
+    else host=vgui.Create(self.renderer=="native" and "HTML" or "EditablePanel") end
+    if not IsValid(host) then fail(self,why or "renderer unavailable") return self end
     self.host=host
     open[self]=true
     self:Resize(self.w or self.options.width or 720,self.h or self.options.height or 480)
@@ -255,15 +291,17 @@ function App:Open()
     if self.renderer=="dhtml" then
         host.OnKeyCodePressed=function(_,key) if key==KEY_ESCAPE then self:Close() end end
     end
-    host.Think=function() update(self) end
-    host.OnRemove=function(panel)
-        if self.host~=panel then return end
-        local active=self.visible
-        self.host=nil
-        self.visible=false
-        self:ClearQueue()
-        release(self)
-        if active then hook.Run("LumaClosed",self) end
+    if not self.desktop then
+        host.Think=function() update(self) end
+        host.OnRemove=function(panel)
+            if self.host~=panel then return end
+            local active=self.visible
+            self.host=nil
+            self.visible=false
+            self:ClearQueue()
+            release(self)
+            if active then hook.Run("LumaClosed",self) end
+        end
     end
     local gen=self.generation
     local finished=false
