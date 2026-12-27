@@ -1,5 +1,15 @@
 # Release notes
 
+## 0.5.1-alpha.1 · December 26, 2026
+
+- New windows open into a pre-warmed blank browser. Set `luma_warm 0` on the client to turn this off. Documents over 512 KiB, and windows opened before the spare is ready, use the previous path.
+- Shared views mount without waiting for the host page to report back.
+- Events sent in the same frame share one browser call. Events emitted in the same browser task share one native call. Order and per-event validation are unchanged. The first event in a frame still leaves immediately.
+- `Patch` and `Schedule` encode only the keys they change. `SetState` sends a patch when at most half of the keys differ, so pages can receive a `patch` event after `SetState`. The `state` event is unchanged.
+- Fixed `SetState` followed by `Patch` on a hidden retained window losing the `SetState` changes.
+- `callsIn` and `callsOut` in `Stats()` count combined calls. `Luma.Resources()` adds `warm`, `warmHits` and `warmMisses`.
+- Update client and server together and reload the map.
+
 ## 0.5.0-alpha.1 · December 26, 2026
 
 - Added the optional `shared` renderer. Up to 16 logical windows can use one HTML panel. Native remains the default and DHTML is still available.

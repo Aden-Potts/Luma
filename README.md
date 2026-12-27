@@ -1,4 +1,4 @@
-# Luma 0.5.0-alpha.1
+# Luma 0.5.1-alpha.1
 
 Build a Garry's Mod UI with separate HTML, CSS and JavaScript files. The server packages registered assets in memory. No npm, build tool or web host is required.
 
@@ -19,6 +19,7 @@ Extract `luma` and optionally `luma_example` directly into the server's `garrysm
 | `luma_stats` | Client | Inspect packed sizes, sources and hash prefixes |
 | `luma_cache 0` | Client | Skip future disk reads and writes. Set to 1 to re-enable |
 | `luma_memory_mib 12` | Client | Limit unpacked document cache to 4–64 MiB, enforced on insert |
+| `luma_warm 0` | Client | Stop keeping one blank browser ready for the next window. Set to 1 to re-enable |
 | `luma_cache_clear` | Client | Remove Luma hash cache entries and release cached documents |
 | `luma_watch 1` | Server | Watch web file size and modification time once a second. Off by default |
 | `luma_packages` | Server console | Print file counts, raw and packed bytes and hash prefixes |
@@ -149,6 +150,12 @@ Only fully ready windows qualify. A browser belongs to one app instance througho
 - `luma_trim` or `Luma.Trim()` releases all hidden browsers. `LumaDiscarded(app, reason)` reports `expired`, `evicted` or `trimmed`. Normal destruction, external removal and asset invalidation are separate lifecycle paths.
 - `Luma.Resources()` reports live counts, hidden surface usage, limits, client Lua heap KiB, and cumulative creation, release, resume and discard counts. `luma_inspect` shows the budgets and remaining time. `luma_profile` exports the details.
 - When waiting on an asynchronous asset, `Luma.Fetch` returns a cancellation function. Closing a loading view detaches its callback. A shared download can still finish and populate the cache.
+
+## Warm browser
+
+Luma keeps one hidden, blank 8 × 8 browser ready and writes the next app's document into it, which avoids browser startup and a page navigation. Each spare serves one window once and is never reused, so nothing carries over between apps. A replacement is created about half a second after the last open. A window opened before then starts a new browser as before. On the test PC the idle spare used about 16 MiB of private memory in its own process, all of it released by `luma_warm 0`.
+
+The page connects after its own `load` handlers, and after jQuery ready callbacks when jQuery is present. Subscribe by then. Code that subscribes later, for example from its own timer, can miss early events and should read `Luma.getState()` or use `Luma.watch`.
 
 ## State and throughput
 

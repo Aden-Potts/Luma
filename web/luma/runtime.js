@@ -4,11 +4,27 @@
   const encoder = typeof TextEncoder !== "undefined" && new TextEncoder();
   const valid = name => typeof name === "string" && /^[A-Za-z][\w:.-]{0,63}$/.test(name)
     && !name.startsWith("luma:");
+  let loaded = false;
+  window.addEventListener("load", () => { loaded = true; }, {once:true});
   let connected = false, serial = 0, state = Object.freeze({});
   let port;
+  let outbox = [], outboxSize = 0, inbox = [];
+  const microtask = typeof queueMicrotask === "function" ? queueMicrotask : fn => Promise.resolve().then(fn);
+  const raw = packet => port ? port.postMessage(packet) : window.lumaNative.send(packet);
+  function drain() {
+    if (!outbox.length) return;
+    const list = outbox;
+    outbox = [];
+    outboxSize = 0;
+    raw(list.length === 1 ? list[0] : "[" + list.join(",") + "]");
+  }
+  // Everything emitted in one task shares a native call. A microtask adds no
+  // visible delay. 16,000 UTF-16 units always fit the 64 KiB UTF-8 limit.
   function transmit(packet) {
-    if (port) port.postMessage(packet);
-    else window.lumaNative.send(packet);
+    if (outbox.length && (outbox.length >= 64 || outboxSize + packet.length > 16000)) drain();
+    outbox.push(packet);
+    outboxSize += packet.length + 1;
+    if (outbox.length === 1) microtask(drain);
   }
   // Opaque-origin sandbox. Accept a single port from this frame's parent.
   if (window.parent && window.parent !== window && window.name === "luma-view") {
@@ -16,7 +32,7 @@
       if (e.source !== window.parent || e.data !== "luma-port" || e.ports.length !== 1 || port) return;
       window.removeEventListener("message", connect);
       port = e.ports[0];
-      port.onmessage = event => receive(event.data);
+      port.onmessage = event => receive(JSON.parse(event.data));
       document.addEventListener("mousedown", () => port.postMessage(null), true);
       window.Luma._connect();
     }
@@ -54,6 +70,11 @@
     send(name, data, id);
   }
   function receive(packet) {
+    if (!connected) { inbox.push(packet); return; }
+    if (Array.isArray(packet)) {
+      for (const item of packet) receive(item);
+      return;
+    }
     if (packet.id) {
       const item = pending.get(packet.id);
       if (!item) return;
@@ -148,6 +169,17 @@
         if (!item.id || pending.has(item.id)) transmit(item.packet);
       }
       publish("ready");
+      for (const packet of inbox.splice(0)) receive(packet);
+    },
+    // Used when Lua writes this document into a warm browser. Connect after the
+    // page's own load handlers. readyState turns complete before load fires, so it
+    // cannot be used for this. jQuery defers its ready callbacks to a timer, so wait
+    // behind it. That costs a frame, so other pages skip it.
+    _start() {
+      const connect = () => window.Luma._connect();
+      const go = () => window.jQuery ? setTimeout(connect, 0) : microtask(connect);
+      if (loaded) go();
+      else window.addEventListener("load", go, {once:true});
     },
     _receive:receive
   });

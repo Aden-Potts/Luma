@@ -6,8 +6,13 @@ local serial=App.serialCounter or 0
 local function eventName(name)
     return isstring(name) and #name<=64 and name:match("^[A-Za-z][A-Za-z0-9_:.-]*$") and name:sub(1,5)~="luma:"
 end
+-- Names repeat constantly. Remember a bounded set of valid ones.
+local known,knownCount={},0
 local function outbound(name)
-    return eventName(name) and name~="state" and name~="patch" and name~="ready"
+    if name~=nil and known[name] then return true end
+    if not eventName(name) or name=="state" or name=="patch" or name=="ready" then return false end
+    if knownCount<256 then known[name],knownCount=true,knownCount+1 end
+    return true
 end
 
 -- Reject lossy values before GMod silently drops them. Tables must be objects or dense arrays.
@@ -44,11 +49,8 @@ end
 -- Keep the start of successive scripts distinct. Similar long strings can be
 -- expensive to construct in GLua. Only a private integer enters the comment.
 local sequence=0
-local function deliver(app,json,count)
-    local s=app.stats
-    s.sent=s.sent+(count or 1)
-    s.callsOut=s.callsOut+1
-    s.bytesOut=s.bytesOut+#json
+local function dispatch(app,json)
+    app.stats.callsOut=app.stats.callsOut+1
     -- Parse a string as JSON. Object keys such as __proto__ stay ordinary own properties.
     local safe=json:gsub("\\","\\\\"):gsub("'","\\'"):gsub("\226\128\168","\\u2028"):gsub("\226\128\169","\\u2029")
     sequence=(sequence+1)%1000000
@@ -60,8 +62,46 @@ local function deliver(app,json,count)
     if app.renderer=="native" then app.web:RunJavascript(script)
     else app.web:QueueJavascript(script) end
 end
-local function send(app,packet,count)
-    local json=encode(packet)
+-- The first packet in a frame leaves immediately. Later ones share one browser
+-- call at the end of that frame, in order. A lone click gains no latency.
+local pending={}
+local function drain(app)
+    local out=app.outbox
+    if not out then return end
+    app.outbox,app.outboxBytes=nil,0
+    if not IsValid(app.web) then return end
+    dispatch(app,#out==1 and out[1] or "["..table.concat(out,",").."]")
+end
+function App:FlushOutbox() drain(self) end
+local function drainAll()
+    if #pending==0 then return end
+    local list=pending
+    pending={}
+    for _,app in ipairs(list) do drain(app) end
+end
+hook.Add("PostRender","Luma.Outbox",drainAll)
+hook.Add("Think","Luma.Outbox",drainAll)
+local function deliver(app,json,count)
+    local s=app.stats
+    s.sent=s.sent+(count or 1)
+    s.bytesOut=s.bytesOut+#json
+    local frame=FrameNumber()
+    if app.outbox then
+        if app.outboxBytes+#json>limits.packet then drain(app)
+        else
+            app.outbox[#app.outbox+1]=json
+            app.outboxBytes=app.outboxBytes+#json+1
+            return
+        end
+    end
+    if app.sentFrame~=frame then
+        app.sentFrame=frame
+        return dispatch(app,json)
+    end
+    app.outbox,app.outboxBytes={json},#json
+    pending[#pending+1]=app
+end
+local function send(app,json,count)
     if app:IsReady() then
         app:Flush()
         deliver(app,json,count)
@@ -75,20 +115,53 @@ end
 function App:ClearQueue()
     self.queue,self.queuedBytes={},0
 end
-function App:Flush()
-    if not self:IsReady() then return self end
+-- State is held as one encoded fragment per top-level key, so a patch only pays
+-- for the keys it changes. Budgets still cover the complete snapshot.
+local stateHead,stateTail='{"name":"state","data":{','}}'
+local function fragment(key,value)
+    assert(not key:find("\0",1,true),"invalid object key")
+    local fields=1
+    if istable(value) then fields=4097-validate(value,2,4096)
+    else validate(value,2,0) end
+    local json=util.TableToJSON({[key]=value})
+    assert(json and json:sub(1,1)=="{","expected named state keys")
+    return {json=json:sub(2,-2),fields=fields}
+end
+local function budget(bytes,fields)
+    assert(fields+2<=4096,"too many Luma JSON fields")
+    assert(bytes+#stateHead+#stateTail<=limits.packet,"Luma packet exceeds 64 KiB")
+end
+-- Built on the first patch after a full snapshot, then maintained per key.
+local function index(app)
+    if app.parts then return end
+    local parts,bytes,fields={},0,0
+    for k,v in pairs(app.values) do
+        local part=fragment(k,v)
+        parts[k]=part
+        bytes,fields=bytes+#part.json+1,fields+part.fields
+    end
+    app.parts,app.stateBytes,app.stateFields=parts,bytes,fields
+end
+local function snapshot(app)
+    if app.full then return app.full end
+    local list={}
+    for _,part in pairs(app.parts) do list[#list+1]=part.json end
+    return stateHead..table.concat(list,",")..stateTail
+end
+local function patch(app)
+    local set,remove={},{}
+    for key in pairs(app.dirty) do
+        local part=app.parts[key]
+        if part then set[#set+1]=part.json else remove[#remove+1]=key end
+    end
+    local json='{"name":"luma:patch","data":{"set":{'..table.concat(set,",").."}"
+    if #remove>0 then json=json..',"remove":'..util.TableToJSON(remove) end
+    json=json.."}}"
+    return #json<=limits.packet and json
+end
+local function flush(self)
     if self.state and self.state~=self.sent then
-        local packet=self.state
-        if self.sent and self.dirty then
-            local delta,remove={},{}
-            for key in pairs(self.dirty) do
-                if self.values[key]==nil then remove[#remove+1]=key
-                else delta[key]=self.values[key] end
-            end
-            local patch=util.TableToJSON({name="luma:patch",data={set=delta,remove=#remove>0 and remove or nil}})
-            if patch and #patch<=limits.packet then packet=patch end
-        end
-        deliver(self,packet)
+        deliver(self,self.sent and self.dirty and patch(self) or snapshot(self))
         self.sent=self.state
     end
     self.dirty=nil
@@ -98,6 +171,12 @@ function App:Flush()
     end
     return self
 end
+function App:Flush()
+    if not self:IsReady() then return self end
+    return flush(self)
+end
+-- A document written into a warm browser holds these until its listeners exist.
+function App:Prime() return flush(self) end
 local defaultRenderer=CreateClientConVar("luma_renderer","native",true,false,"Default for new views: native or dhtml")
 function Luma.Create(id,options)
     assert(Luma.ValidID(id),"invalid application ID")
@@ -111,7 +190,9 @@ function Luma.Create(id,options)
     local renderer=options.renderer or (defaultRenderer:GetString()=="dhtml" and "dhtml" or "native")
     assert(renderer=="native" or renderer=="dhtml" or renderer=="shared","unknown renderer")
     assert(id~="luma_desktop","reserved desktop package")
+    if renderer~="dhtml" then App.Prewarm() end
     return setmetatable({id=id,serial=serial,renderer=renderer,options=options,handlers={},queue={},queuedBytes=0,
+        parts={},stateBytes=0,stateFields=0,outboxBytes=0,
         interactive=not options.hud,generation=0,values={},stats={renderer=renderer,sent=0,received=0,bytesOut=0,
         bytesIn=0,callsOut=0,callsIn=0,rejected=0,errors=0,opens=0,resumes=0,discards=0,suppressed=0,readyMs=0}},App)
 end
@@ -155,34 +236,65 @@ local function equal(a,b)
 end
 function App:SetState(data)
     assert(not self.dead and istable(data),"expected a state table")
-    for k in pairs(data) do assert(isstring(k),"expected named state keys") end
-    local packet=encode({name="state",data=data})
-    if self.state and (packet==self.state or equal(self.values,data)) then self.stats.suppressed=self.stats.suppressed+1
-    else self.state,self.values,self.dirty=packet,table.Copy(data),nil end
+    local delta,remove,total,changed={},{},0,0
+    for k,v in pairs(data) do
+        assert(isstring(k),"expected named state keys")
+        total=total+1
+        if not equal(self.values[k],v) then delta[k],changed=v,changed+1 end
+    end
+    for k in pairs(self.values) do
+        if data[k]==nil then remove[#remove+1],changed=k,changed+1 end
+    end
+    if self.state and changed==0 then
+        self.stats.suppressed=self.stats.suppressed+1
+        return self:Flush()
+    end
+    -- Send only what differs, unless most of the snapshot changed.
+    if self.state and changed*2<=total then return self:Patch(delta,remove) end
+    self.full=encode({name="state",data=data})
+    self.state,self.values,self.parts={},table.Copy(data),nil
+    self.dirty,self.sent=nil,nil
     return self:Flush()
 end
 function App:GetState() return table.Copy(self.values) end
 function App:Patch(delta,remove,defer)
     assert(not self.dead and istable(delta),"expected a state patch")
-    local nextState,keys={},{}
-    for k,v in pairs(self.values) do nextState[k]=v end
+    index(self)
+    local changed,bytes,fields={},self.stateBytes,self.stateFields
+    local function change(k,part)
+        local old=changed[k]
+        if old==nil then old=self.parts[k] end
+        if old then bytes,fields=bytes-#old.json-1,fields-old.fields end
+        if part then bytes,fields=bytes+#part.json+1,fields+part.fields end
+        changed[k]=part
+    end
     for k,v in pairs(delta) do
         assert(isstring(k),"expected named state keys")
-        nextState[k],keys[k]=v,true
+        change(k,fragment(k,v))
     end
     if remove then
         assert(istable(remove) and table.IsSequential(remove),"expected a key list")
         for _,k in ipairs(remove) do
             assert(isstring(k),"invalid removal key")
-            nextState[k],keys[k]=nil,true
+            change(k,false)
         end
     end
-    local packet=encode({name="state",data=nextState})
-    if not self.state or packet~=self.state and not equal(self.values,nextState) then
-        for k in pairs(keys) do if istable(nextState[k]) then nextState[k]=table.Copy(nextState[k]) end end
-        self.values,self.state=nextState,packet
+    budget(bytes-1,fields)
+    local differs=not self.state
+    for k,part in pairs(changed) do
+        local value
+        if part then value=delta[k] end
+        if not equal(self.values[k],value) then differs=true break end
+    end
+    if differs then
         self.dirty=self.dirty or {}
-        for k in pairs(keys) do self.dirty[k]=true end
+        for k,part in pairs(changed) do
+            local value
+            if part then value=delta[k] end
+            if istable(value) then value=table.Copy(value) end
+            self.values[k],self.parts[k],self.dirty[k]=value,part or nil,true
+        end
+        self.state,self.stateBytes,self.stateFields,self.full={},bytes,fields,nil
     else self.stats.suppressed=self.stats.suppressed+1 end
     if not defer then return self:Flush() end
     if self:IsReady() and not self.scheduled then
@@ -194,7 +306,12 @@ end
 function App:Schedule(delta,remove) return self:Patch(delta,remove,true) end
 function App:Emit(name,data)
     assert(not self.dead and outbound(name),"invalid or reserved event")
-    return send(self,{name=name,data=data},1)
+    -- Valid names need no escaping, so only the payload is walked and encoded.
+    if not istable(data) then return send(self,encode({name=name,data=data}),1) end
+    validate(data,1,4094)
+    local json=util.TableToJSON(data)
+    assert(json and #json+#name+20<=limits.packet,"Luma packet exceeds 64 KiB")
+    return send(self,'{"name":"'..name..'","data":'..json.."}",1)
 end
 function App:Batch(events)
     assert(not self.dead and istable(events) and #events>=1 and #events<=limits.batch
@@ -204,7 +321,7 @@ function App:Batch(events)
         assert(istable(v) and outbound(v.name),"invalid batch event")
         clean[i]={name=v.name,data=v.data}
     end
-    return send(self,{name="luma:batch",data=clean},#clean)
+    return send(self,encode({name="luma:batch",data=clean}),#clean)
 end
 
 local function invoke(app,name,data,id)
@@ -230,6 +347,7 @@ local function invoke(app,name,data,id)
         deliver(app,ok and json or encode({id=id,error="Invalid response"}))
     end
 end
+local accept
 function App:Receive(raw)
     local s=self.stats
     local function reject() s.rejected=s.rejected+1 end
@@ -237,6 +355,17 @@ function App:Receive(raw)
     if not self:IsOpen() or not isstring(raw) or #raw>limits.packet then return reject() end
     s.bytesIn=s.bytesIn+#raw
     local msg=util.JSONToTable(raw,false,true)
+    if raw:byte(1)~=91 then return accept(self,msg,reject) end
+    -- Packets emitted within one browser task arrive as one array, in order.
+    if not istable(msg) or #msg<1 or #msg>limits.batch or not table.IsSequential(msg) then return reject() end
+    local gen=self.generation
+    for _,item in ipairs(msg) do
+        if gen~=self.generation or not self:IsOpen() then return end
+        accept(self,item,reject)
+    end
+end
+accept=function(self,msg,reject)
+    local s=self.stats
     if not istable(msg) or not isstring(msg.name) then return reject() end
     local name,id=msg.name,msg.id
     if name=="luma:ready" then

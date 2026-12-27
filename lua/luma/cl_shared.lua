@@ -19,7 +19,7 @@ local function bounds(panel)
 end
 local created,released=0,0
 local function send(d,key,op,json)
-    if not d.ready or not IsValid(d.panel) then return end
+    if not (d.ready or d.written) or not IsValid(d.panel) then return end
     d.panel:RunJavascript("window.LumaDesktop.apply('"..key.."','"..op.."',"..(json or "null")..");")
 end
 local function geometry(app,focus)
@@ -54,10 +54,10 @@ function Shared.Layout(app,focus)
     if app.mounted then send(d,app.route,"layout",geometry(app,focus)) end
 end
 function Shared.Packet(app,prefix,safe)
-    app.web:RunJavascript(prefix.."window.LumaDesktop.apply('"..app.route.."','packet',JSON.parse('"..safe.."'));")
+    app.web:RunJavascript(prefix.."window.LumaDesktop.apply('"..app.route.."','packet','"..safe.."');")
 end
 local function mount(d,app)
-    if not d.ready or not app.sharedDoc then return end
+    if not (d.ready or d.written) or not app.sharedDoc then return end
     local doc=app.sharedDoc
     app.sharedDoc=nil
     send(d,app.route,"begin")
@@ -108,6 +108,9 @@ local function shutdown(d,reason)
     for _,app in pairs(d.views) do list[#list+1]=app end
     for _,app in ipairs(list) do if app.desktop==d then d.fail(app,reason) end end
 end
+local function mountAll(d)
+    for _,app in ipairs(Luma.Windows()) do if app.desktop==d then mount(d,app) end end
+end
 local function start(d,update)
     local p=d.panel
     bounds(p)
@@ -121,11 +124,14 @@ local function start(d,update)
     function p:OnBeginLoadingDocument()
         if d.bound then shutdown(d,"shared navigation blocked") end
     end
+    local function bind()
+        d.bound=true
+        p:NewObject("lumaDesktop")
+        p:NewObjectCallback("lumaDesktop","send")
+    end
     function p:OnDocumentReady()
         if current~=d or d.bound then return end
-        d.bound=true
-        self:NewObject("lumaDesktop")
-        self:NewObjectCallback("lumaDesktop","send")
+        bind()
         self:RunJavascript("window.LumaDesktop.start();")
     end
     function p:OnCallback(object,method,args)
@@ -136,7 +142,7 @@ local function start(d,update)
             if #args[3]~=48 or not args[3]:match("^[a-f0-9]+$") then return end
             d.capability=args[3]
             d.ready=true
-            for _,app in ipairs(Luma.Windows()) do if app.desktop==d then mount(d,app) end end
+            mountAll(d)
             return
         end
         if not d.ready or args[3]~=d.capability then return end
@@ -145,22 +151,34 @@ local function start(d,update)
         if raw=="navigation" then return d.fail(app,"shared frame navigated") end
         app:Receive(raw)
     end
-    timer.Simple(0,function()
+    local finished=false
+    local cancel=Luma.Fetch("luma_desktop",function(doc,why)
+        finished=true
         if current~=d then return end
-        d.cancel=Luma.Fetch("luma_desktop",function(doc,why)
-            if current~=d then return end
-            if not doc then shutdown(d,why or "shell unavailable") return end
-            p:SetHTML(doc)
-        end)
+        if not doc then shutdown(d,why or "shell unavailable") return end
+        if p.lumaWarm then
+            bind()
+            if Luma.Window.Write(p,doc,"window.LumaDesktop.start();") then
+                -- Browser calls run in order, so views can mount without waiting
+                -- for the shell to report back. Callbacks still need its credential.
+                d.written=true
+                mountAll(d)
+                return
+            end
+            d.bound=false
+        end
+        p:SetHTML(doc)
     end)
+    if not finished then d.cancel=cancel end
 end
 function Shared.Acquire(app,update,fail)
     if not current then
-        local p=vgui.Create("HTML")
+        local p=Luma.Window.Browser()
         if not IsValid(p) then return end
         created=created+1
         current={panel=p,views={},fail=fail}
         start(current,update)
+        if not current then return nil,"shared shell unavailable" end
     end
     if table.Count(current.views)>=16 then return nil,"shared view limit reached" end
     app.route=app.serial.."."..app.generation

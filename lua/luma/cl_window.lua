@@ -4,7 +4,8 @@ local open={}
 local hidden={}
 local maxViews=CreateClientConVar("luma_retained_views","3",true,false,"Maximum hidden Luma views",0,32)
 local maxSurface=CreateClientConVar("luma_retained_mib","16",true,false,"Hidden view budget using one RGBA surface per view",0,256)
-local totals={created=0,released=0,resumes=0,expired=0,evicted=0,trimmed=0}
+local warmEnabled=CreateClientConVar("luma_warm","1",true,false,"Keep one blank browser ready so new windows open faster",0,1)
+local totals={warmHits=0,warmMisses=0,created=0,released=0,resumes=0,expired=0,evicted=0,trimmed=0}
 local sweep="Luma.Retention"
 local function untrack(app)
     if not app.hiddenAt then return end
@@ -41,6 +42,68 @@ local function hiddenBytes()
     end
     return n
 end
+-- One unused blank browser with its callback already bound. An app's document is
+-- written into it, which skips browser startup and a navigation. Each spare serves
+-- one app once and is never returned, so no page state can cross between apps.
+local blank="<!doctype html><html><head></head><body></body></html>"
+local writeLimit=524288
+local spare
+local function dropSpare()
+    local p=spare
+    spare=nil
+    if IsValid(p) then p:Remove() end
+end
+local function prepare()
+    if IsValid(spare) or not warmEnabled:GetBool() or not IsValid(LocalPlayer()) then return end
+    local p=vgui.Create("HTML")
+    if not IsValid(p) then return end
+    spare=p
+    p:SetSize(8,8)
+    p:SetAlpha(0)
+    p:SetMouseInputEnabled(false)
+    p:SetKeyboardInputEnabled(false)
+    function p:OnDocumentReady()
+        if self.lumaWarm then return end
+        self:NewObject("lumaNative")
+        self:NewObjectCallback("lumaNative","send")
+        self.lumaWarm=true
+        self:SetVisible(false)
+    end
+    p:SetHTML(blank)
+end
+function App.Prewarm(delay)
+    if not warmEnabled:GetBool() or IsValid(spare) then return end
+    timer.Create("Luma.Warm",delay or 0.5,1,prepare)
+end
+hook.Add("InitPostEntity","Luma.Warm",function() App.Prewarm(1) end)
+cvars.AddChangeCallback("luma_warm",function()
+    if warmEnabled:GetBool() then App.Prewarm() else dropSpare() end
+end,"Luma.Warm")
+-- Callers own the returned panel. It may be a cold browser.
+function App.Browser()
+    local p=spare
+    App.Prewarm()
+    if IsValid(p) and p.lumaWarm then
+        spare=nil
+        totals.warmHits=totals.warmHits+1
+        p.OnDocumentReady=nil
+        p:SetAlpha(255)
+        p:SetVisible(true)
+        App.Prewarm()
+        return p
+    end
+    totals.warmMisses=totals.warmMisses+1
+    return vgui.Create("HTML")
+end
+-- Returns false when the caller should navigate with SetHTML instead.
+function App.Write(panel,doc,after)
+    if not panel.lumaWarm or #doc>writeLimit then return false end
+    local json=util.TableToJSON({doc})
+    if not json then return false end
+    json=json:gsub("\226\128\168","\\u2028"):gsub("\226\128\169","\\u2029")
+    panel:RunJavascript("document.open();document.write("..json.."[0]);document.close();"..after)
+    return true
+end
 function Luma.Resources()
     local info=table.Copy(totals)
     info.hidden,info.hiddenBytes=#hidden,hiddenBytes()
@@ -52,6 +115,7 @@ function Luma.Resources()
             if not app:IsReady() then info.loading=info.loading+1 end
         end
     end
+    info.warm=IsValid(spare) and spare.lumaWarm==true
     info.shared=Shared.Stats()
     if info.shared.active then info.shared.bytes=sharedBytes() end
     info.luaKiB=collectgarbage("count")
@@ -71,6 +135,7 @@ local function release(app)
     app.generation=app.generation+1
     local host=app.host
     app.host,app.web,app.ready,app.sent,app.drag=nil,nil,nil,nil,nil
+    app.outbox,app.outboxBytes=nil,0
     app.dirty=nil
     open[app]=nil
     if app.desktop then Shared.Detach(app)
@@ -104,6 +169,7 @@ function App:Release()
 end
 function App:Close()
     if self.dead or not self.visible then return self end
+    self:FlushOutbox()
     self.visible=false
     self:ClearQueue()
     self.drag=nil
@@ -125,7 +191,7 @@ function App:Destroy()
     local active=self.visible
     self.dead,self.visible=true,false
     release(self)
-    self.handlers,self.state,self.values={},nil,{}
+    self.handlers,self.state,self.values,self.parts,self.full={},nil,{},{},nil
     self:ClearQueue()
     if active then hook.Run("LumaClosed",self) end
 end
@@ -257,7 +323,10 @@ local function mount(app,doc)
     timer.Create("Luma.Ready."..app.serial,12,1,function()
         if app.web==web and not app.ready then fail(app,"browser did not become ready") end
     end)
-    web:SetHTML(doc)
+    if native and App.Write(web,doc,"window.Luma._start();") then
+        web.bound=true
+        app:Prime()
+    else web:SetHTML(doc) end
 end
 function App:Open()
     assert(not self.dead,"cannot reopen a destroyed application")
@@ -282,7 +351,8 @@ function App:Open()
     self.started=SysTime()
     local host,why
     if self.renderer=="shared" then host,why=Shared.Acquire(self,update,fail)
-    else host=vgui.Create(self.renderer=="native" and "HTML" or "EditablePanel") end
+    elseif self.renderer=="native" then host=App.Browser()
+    else host=vgui.Create("EditablePanel") end
     if not IsValid(host) then fail(self,why or "renderer unavailable") return self end
     self.host=host
     open[self]=true
@@ -328,5 +398,7 @@ hook.Add("OnScreenSizeChanged","Luma.Clamp",function()
     for _,app in ipairs(Luma.Windows()) do app:Resize(app.w,app.h) end
 end)
 hook.Add("ShutDown","Luma.Windows",function()
+    timer.Remove("Luma.Warm")
+    dropSpare()
     for _,app in ipairs(Luma.Windows()) do app:Destroy() end
 end)
