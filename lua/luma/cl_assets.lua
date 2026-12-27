@@ -3,7 +3,10 @@ local folder="luma/v1/"
 local disk=CreateClientConVar("luma_cache","1",true,false,"Allow Luma to cache UI packages on disk")
 local catalog,waiting,loaded,stats={},{},{},{}
 local transfer,received,helloAt,attempts=nil,false,0,0
-local pump
+local pump,paused
+local ticket=0
+local metrics={networkBytes=0,chunks=0,packages=0,retries=0,pauses=0,resumes=0,
+    diskHits=0,memoryHits=0,evictions=0,failures=0,cancellations=0,corruptCache=0}
 local retry,sequence={},0
 local memory=CreateClientConVar("luma_memory_mib","12",true,false,"Unpacked Luma document cache in MiB",4,64)
 local function remember(id,hash,doc)
@@ -17,6 +20,7 @@ local function remember(id,hash,doc)
             if not first or v.used<loaded[first].used then first=key end
         end
         total=total-#loaded[first].doc
+        metrics.evictions=metrics.evictions+1
         loaded[first]=nil
     end
 end
@@ -46,7 +50,10 @@ local function finish(id,doc,source)
     if doc then
         remember(id,p.hash,doc)
         stats[id]=source
+        if source=="network" then metrics.packages=metrics.packages+1 end
+        if source=="disk" then metrics.diskHits=metrics.diskHits+1 end
     else
+        metrics.failures=metrics.failures+1
         stats[id]="error"
         print("[Luma] "..id..": "..source)
     end
@@ -67,31 +74,46 @@ hook.Add("InitPostEntity","Luma.Hello",function()
     if not received then hello() end
 end)
 
+local function cached(p)
+    if not disk:GetBool() or not p.cache then return end
+    local path=fileName(p.hash)
+    if file.Size(path,"DATA")~=p.size then return end
+    local doc=unpackDoc(p,file.Read(path,"DATA"))
+    if not doc then metrics.corruptCache=metrics.corruptCache+1 end
+    return doc
+end
+local function foreground()
+    local id,first
+    for key,list in pairs(waiting) do
+        if #list>0 and (not first or list.ticket<first) then id,first=key,list.ticket end
+    end
+    return id
+end
+local function request(id,p)
+    if paused and paused.id==id then
+        transfer,paused=paused,nil
+        metrics.resumes=metrics.resumes+1
+    else transfer={id=id,parts={},size=0} end
+    stats[id]="downloading"
+    transfer.deadline=RealTime()+15
+    net.Start("luma1.get")
+    net.WriteString(id)
+    net.WriteString(p.hash)
+    net.WriteUInt(transfer.size,32)
+    net.SendToServer()
+end
 pump=function()
     if not received or transfer then return end
     while next(waiting) and not transfer do
-        local id=next(waiting)
-        for key,list in pairs(waiting) do
-            if #list>0 then id=key break end
-        end
+        local id=foreground() or (paused and paused.id) or next(waiting)
         local p=catalog[id]
         if not p then finish(id,nil,"unregistered app")
         elseif loaded[id] then finish(id,loaded[id].doc,stats[id])
+        elseif paused and paused.id==id then request(id,p)
         else
-            local doc
-            if disk:GetBool() and p.cache and file.Size(fileName(p.hash),"DATA")==p.size then
-                doc=unpackDoc(p,file.Read(fileName(p.hash),"DATA"))
-            end
+            local doc=cached(p)
             if doc then finish(id,doc,"disk")
-            else
-                stats[id]="downloading"
-                transfer={id=id,parts={},size=0,deadline=RealTime()+15}
-                net.Start("luma1.get")
-                net.WriteString(id)
-                net.WriteString(p.hash)
-                net.SendToServer()
-                return
-            end
+            else request(id,p) end
         end
     end
 end
@@ -100,14 +122,32 @@ function Luma.Fetch(id,cb)
     assert(Luma.ValidID(id) and isfunction(cb),"expected an application ID and callback")
     if loaded[id] then
         sequence=sequence+1
+        metrics.memoryHits=metrics.memoryHits+1
         loaded[id].used=sequence
         return cb(loaded[id].doc,stats[id])
     end
     if not waiting[id] and table.Count(waiting)>=limits.apps*2 then return cb(nil,"fetch queue full") end
     if waiting[id] and #waiting[id]>=128 then return cb(nil,"too many waiting views") end
     waiting[id]=waiting[id] or {}
-    table.insert(waiting[id],cb)
+    local list=waiting[id]
+    if #list==0 then ticket=ticket+1 list.ticket=ticket end
+    table.insert(list,cb)
+    -- A disk hit must not wait behind an unrelated large transfer.
+    if transfer and transfer.id~=id and catalog[id] and #list==1 and not (paused and paused.id==id) then
+        local doc=cached(catalog[id])
+        if doc then finish(id,doc,"disk") return end
+    end
     pump()
+    -- Detach closed windows immediately. Other consumers still share the same transfer.
+    return function()
+        if waiting[id]~=list then return end
+        if not table.HasValue(list,cb) then return end
+        metrics.cancellations=metrics.cancellations+1
+        table.RemoveByValue(list,cb)
+        if #list==0 and not (transfer and transfer.id==id) and not (paused and paused.id==id) and not (catalog[id] and catalog[id].preload) then
+            waiting[id],retry[id]=nil,nil
+        end
+    end
 end
 
 net.Receive("luma1.catalog",function()
@@ -127,6 +167,7 @@ net.Receive("luma1.catalog",function()
         local id=transfer.id
         if not incoming[id] or incoming[id].hash~=old[id].hash then transfer=nil end
     end
+    if paused and (not incoming[paused.id] or incoming[paused.id].hash~=old[paused.id].hash) then paused=nil end
     for id,p in pairs(old) do
         if not incoming[id] or incoming[id].hash~=p.hash then
             loaded[id],stats[id],retry[id]=nil,nil,nil
@@ -153,7 +194,19 @@ net.Receive("luma1.data",function(bits)
     t.parts[#t.parts+1]=part
     t.size=t.size+n
     t.deadline=RealTime()+15
-    if t.size<p.size then return end
+    metrics.networkBytes=metrics.networkBytes+n
+    metrics.chunks=metrics.chunks+1
+    if t.size<p.size then
+        -- Yield only at a validated chunk boundary. Keep at most one interrupted preload.
+        local nextID=not paused and p.preload and #waiting[id]==0 and foreground()
+        if nextID and catalog[nextID] then
+            paused,transfer=t,nil
+            stats[id]="paused"
+            metrics.pauses=metrics.pauses+1
+            request(nextID,catalog[nextID])
+        end
+        return
+    end
     transfer=nil
     local bytes=table.concat(t.parts)
     local doc=unpackDoc(p,bytes)
@@ -172,7 +225,7 @@ timer.Create("Luma.Timeout",1,0,function()
         transfer=nil
         received=false
         if retry[id] then finish(id,nil,"transfer timed out twice")
-        else retry[id]=true end
+        else retry[id]=true metrics.retries=metrics.retries+1 end
         hello()
     elseif not received and IsValid(LocalPlayer()) and RealTime()-helloAt>5 then
         if attempts<3 then hello()
@@ -185,7 +238,22 @@ end)
 
 function Luma.AssetInfo(id)
     local p=catalog[id]
-    if p then return {hash=p.hash,bytes=p.size,resident=loaded[id]~=nil,progress=transfer and transfer.id==id and transfer.size or nil,source=stats[id] or "lazy",cache=p.cache and disk:GetBool()} end
+    local t=transfer and transfer.id==id and transfer or paused and paused.id==id and paused
+    if p then return {hash=p.hash,bytes=p.size,resident=loaded[id]~=nil,progress=t and t.size or nil,
+        source=stats[id] or "lazy",cache=p.cache and disk:GetBool()} end
+end
+function Luma.Delivery()
+    local out=table.Copy(metrics)
+    out.residentBytes,out.documents=0,0
+    for _,v in pairs(loaded) do
+        out.residentBytes=out.residentBytes+#v.doc
+        out.documents=out.documents+1
+    end
+    out.waiting=table.Count(waiting)
+    out.active=transfer and transfer.id
+    out.paused=paused and paused.id
+    out.buffered=(transfer and transfer.size or 0)+(paused and paused.size or 0)
+    return out
 end
 concommand.Add("luma_stats",function()
     for id in SortedPairs(catalog) do

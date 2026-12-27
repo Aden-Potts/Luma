@@ -10,11 +10,17 @@ hook.Add("LumaError","Luma.Log",function(app,why) record(app,"failed / "..why) e
 hook.Add("LumaClosed","Luma.Log",function(app) record(app,"closed") end)
 hook.Add("LumaResumed","Luma.Log",function(app) record(app,"resumed") end)
 
+hook.Add("LumaDiscarded","Luma.Log",function(app,reason) record(app,reason) end)
+concommand.Add("luma_trim",function() Luma.Trim() end)
 local function snapshot()
-    local report={version=Luma.Version,assets=Luma.Assets(),history=table.Copy(history),windows={}}
+    local report={resources=Luma.Resources(),delivery=Luma.Delivery(),version=Luma.Version,assets=Luma.Assets(),history=table.Copy(history),windows={}}
     for _,app in ipairs(Luma.Windows()) do
         local s=app:Stats()
         s.id,s.serial,s.queue=app.id,app.serial,#app.queue
+        s.bytesQueued=app.queuedBytes
+        s.width,s.height=app.w,app.h
+        s.surfaceBytes=IsValid(app.web) and app:SurfaceBytes() or 0
+        s.ttl=app.expiresAt and math.max(0,app.expiresAt-SysTime()) or nil
         s.status=not app:IsOpen() and "hidden" or not app:IsReady() and "loading" or app.interactive and "window" or "HUD"
         report.windows[#report.windows+1]=s
     end
@@ -37,6 +43,13 @@ concommand.Add("luma_inspect",function()
     frame:SetSize(math.min(910,ScrW()),math.min(510,ScrH()))
     frame:Center()
     frame:MakePopup()
+    local summary=vgui.Create("DButton",frame)
+    summary:Dock(TOP)
+    summary:SetTall(26)
+    summary.DoClick=function() Luma.Trim() end
+    local network=vgui.Create("DLabel",frame)
+    network:Dock(TOP)
+    network:SetTall(20)
     local list=vgui.Create("DListView",frame)
     list:Dock(TOP)
     list:SetTall(170)
@@ -64,13 +77,19 @@ concommand.Add("luma_inspect",function()
         if RealTime()<nextUpdate then return end
         nextUpdate=RealTime()+0.5
         local data=snapshot()
-        local json=util.TableToJSON(data)
+        local d=data.delivery
+        network:SetText(("  %.1f KiB received   |   %d chunks   |   %d disk hits   |   %d retries   |   %d paused / %d resumed   |   %.1f MiB document cache")
+            :format(d.networkBytes/1024,d.chunks,d.diskHits,d.retries,d.pauses,d.resumes,d.residentBytes/1048576))
+        local r=data.resources
+        summary:SetText(("%d active   |   %d/%d hidden   |   ~%.1f/%.0f MiB hidden surfaces   |   %d resumed   |   %d expired   |   %d evicted   |   Click to release hidden views")
+            :format(r.active,r.hidden,r.maxViews,r.hiddenBytes/1048576,r.maxBytes/1048576,r.resumes,r.expired,r.evicted))
+        local json=util.TableToJSON({data.windows,data.assets,data.history})
         if previous==json then return end
         previous=json
         list:Clear()
         assets:Clear()
         for _,s in ipairs(data.windows) do
-            list:AddLine("#"..s.serial.." "..s.id,s.status,("%.1f"):format(s.readyMs),s.sent.."/"..s.received,
+            list:AddLine("#"..s.serial.." "..s.id.." ["..s.renderer.."]",s.ttl and ("hidden "..math.ceil(s.ttl).."s") or s.status,("%.1f"):format(s.readyMs),s.sent.."/"..s.received,
                 s.callsOut.."/"..s.callsIn,("%.1f/%.1f"):format(s.bytesOut/1024,s.bytesIn/1024),s.queue,s.rejected.."/"..s.errors)
         end
         for id,p in SortedPairs(data.assets) do

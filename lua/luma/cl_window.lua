@@ -1,5 +1,46 @@
 local App=Luma.Window
 local open={}
+local hidden={}
+local maxViews=CreateClientConVar("luma_retained_views","3",true,false,"Maximum hidden Luma views",0,32)
+local maxSurface=CreateClientConVar("luma_retained_mib","16",true,false,"Hidden view budget using one RGBA surface per view",0,256)
+local totals={created=0,released=0,resumes=0,expired=0,evicted=0,trimmed=0}
+local sweep="Luma.Retention"
+local function untrack(app)
+    if not app.hiddenAt then return end
+    table.RemoveByValue(hidden,app)
+    app.hiddenAt,app.expiresAt=nil,nil
+    if #hidden==0 then timer.Remove(sweep) end
+end
+-- Chromium's HTML material rounds each axis independently on the tested client.
+local function textureAxis(n)
+    local size=1
+    while size<n do size=size*2 end
+    return size
+end
+function App:SurfaceBytes()
+    if not self.w or not self.h then return 0 end
+    return textureAxis(self.w)*textureAxis(self.h)*4
+end
+local function bytes(app) return app:SurfaceBytes() end
+local function hiddenBytes()
+    local n=0
+    for _,app in ipairs(hidden) do n=n+bytes(app) end
+    return n
+end
+function Luma.Resources()
+    local info=table.Copy(totals)
+    info.hidden,info.hiddenBytes=#hidden,hiddenBytes()
+    info.maxViews,info.maxBytes=maxViews:GetInt(),maxSurface:GetInt()*1048576
+    info.active,info.loading=0,0
+    for app in pairs(open) do
+        if app:IsOpen() then
+            info.active=info.active+1
+            if not app:IsReady() then info.loading=info.loading+1 end
+        end
+    end
+    info.luaKiB=collectgarbage("count")
+    return info
+end
 function Luma.Windows()
     local list={}
     for app in pairs(open) do list[#list+1]=app end
@@ -7,6 +48,9 @@ function Luma.Windows()
     return list
 end
 local function release(app)
+    untrack(app)
+    if app.cancelFetch then app.cancelFetch() app.cancelFetch=nil end
+    if app.web then totals.released=totals.released+1 end
     timer.Remove("Luma.Ready."..app.serial)
     app.generation=app.generation+1
     local host=app.host
@@ -15,13 +59,46 @@ local function release(app)
     open[app]=nil
     if IsValid(host) then host:Remove() end
 end
+local function discard(app,reason)
+    if not app.hiddenAt then return end
+    release(app)
+    totals[reason]=totals[reason]+1
+    app.stats.discards=app.stats.discards+1
+    hook.Run("LumaDiscarded",app,reason)
+end
+local function enforce()
+    local now=SysTime()
+    for i=#hidden,1,-1 do
+        local app=hidden[i]
+        if app and app.expiresAt and now>=app.expiresAt then discard(app,"expired") end
+    end
+    local budget=maxSurface:GetInt()*1048576
+    while #hidden>maxViews:GetInt() or hiddenBytes()>budget do discard(hidden[1],"evicted") end
+end
+function Luma.Trim()
+    local copy={}
+    for i,app in ipairs(hidden) do copy[i]=app end
+    for _,app in ipairs(copy) do discard(app,"trimmed") end
+end
+function App:IsRetained() return self.hiddenAt~=nil end
+function App:Release()
+    discard(self,"trimmed")
+    return self
+end
 function App:Close()
     if self.dead or not self.visible then return self end
     self.visible=false
     self:ClearQueue()
     self.drag=nil
-    if self.options.retain and self.ready and IsValid(self.host) and IsValid(self.web) then
+    local policy=self.options.retain
+    if policy and policy~=0 and self.ready and IsValid(self.host) and IsValid(self.web) then
         self.host:SetVisible(false)
+        self.hiddenAt=SysTime()
+        if isnumber(policy) then self.expiresAt=self.hiddenAt+policy end
+        hidden[#hidden+1]=self
+        if #hidden==1 then timer.Create(sweep,0.25,0,enforce) end
+        if bytes(self)>maxSurface:GetInt()*1048576 then discard(self,"evicted") end
+        enforce()
     else release(self) end
     hook.Run("LumaClosed",self)
     return self
@@ -60,6 +137,7 @@ function App:Resize(w,h)
         self.host:SetSize(self.w,self.h)
         self:SetPos(self.x or o.x or (ScrW()-self.w)/2,self.y or o.y or (ScrH()-self.h)/2)
     end
+    if self.hiddenAt then enforce() end
     return self
 end
 function App:Center()
@@ -77,7 +155,7 @@ end
 function App:SetInteractive(enable)
     self.interactive=enable==true
     self.drag=nil
-    for _,panel in ipairs({self.host,self.web}) do
+    for _,panel in ipairs({self.host,self.web~=self.host and self.web or nil}) do
         if IsValid(panel) then
             panel:SetKeyboardInputEnabled(self.interactive)
             panel:SetMouseInputEnabled(self.interactive)
@@ -106,23 +184,42 @@ local function mount(app,doc)
         if not jq or #jq==0 then return fail(app,"local jQuery unavailable") end
         doc=doc:gsub("<!%-%-luma:jquery%-%->",function() return "<script>"..jq.."\n</script>" end,1)
     end
-    local web=vgui.Create("DHTML",app.host)
-    if not IsValid(web) then return fail(app,"DHTML unavailable") end
+    local native=app.renderer=="native"
+    local web=native and app.host or vgui.Create("DHTML",app.host)
+    if not IsValid(web) then return fail(app,"browser unavailable") end
+    totals.created=totals.created+1
     app.web=web
-    web:Dock(FILL)
-    web:SetAllowLua(false)
+    if not native then
+        web:Dock(FILL)
+        web:SetAllowLua(false)
+    end
     web:SetMouseInputEnabled(app.interactive)
     web:SetKeyboardInputEnabled(app.interactive)
     function web:OnBeginLoadingDocument()
         if self==app.web and self.bound then fail(app,"navigation blocked") end
     end
+    local function receive(raw)
+        if app.web==web and web.bound and IsValid(web) then app:Receive(raw) end
+    end
+    if native then
+        -- A single named capability. No console-to-Lua execution or dynamic dispatch.
+        function web:OnCallback(object,method,args)
+            if object~="lumaNative" or method~="send" or not istable(args)
+                or #args~=1 or not isstring(args[1]) then return end
+            receive(args[1])
+        end
+    end
     function web:OnDocumentReady()
         if self~=app.web or self.bound then return end
         self.bound=true
-        self:AddFunction("lumaNative","send",function(raw)
-            if app.web==self then app:Receive(raw) end
-        end)
-        self:QueueJavascript("window.Luma._connect();")
+        if native then
+            self:NewObject("lumaNative")
+            self:NewObjectCallback("lumaNative","send")
+            self:RunJavascript("window.Luma._connect();")
+        else
+            self:AddFunction("lumaNative","send",receive)
+            self:QueueJavascript("window.Luma._connect();")
+        end
     end
     timer.Create("Luma.Ready."..app.serial,12,1,function()
         if app.web==web and not app.ready then fail(app,"browser did not become ready") end
@@ -131,21 +228,33 @@ local function mount(app,doc)
 end
 function App:Open()
     assert(not self.dead,"cannot reopen a destroyed application")
+    if self.hiddenAt then
+        enforce()
+        if self.hiddenAt and not IsValid(self.web) then discard(self,"evicted") end
+        untrack(self)
+    end
     local wasOpen=self:IsOpen()
     self.visible=true
     if IsValid(self.host) then
         self.host:SetVisible(true)
         self:Focus():Flush()
-        if not wasOpen and self:IsReady() then hook.Run("LumaResumed",self) end
+        if not wasOpen and self:IsReady() then
+            totals.resumes=totals.resumes+1
+            self.stats.resumes=self.stats.resumes+1
+            hook.Run("LumaResumed",self)
+        end
         return self
     end
     self.started=SysTime()
-    local host=vgui.Create("EditablePanel")
+    local host=vgui.Create(self.renderer=="native" and "HTML" or "EditablePanel")
+    if not IsValid(host) then fail(self,"renderer unavailable") return self end
     self.host=host
     open[self]=true
     self:Resize(self.w or self.options.width or 720,self.h or self.options.height or 480)
     self:SetInteractive(self.interactive)
-    host.OnKeyCodePressed=function(_,key) if key==KEY_ESCAPE then self:Close() end end
+    if self.renderer=="dhtml" then
+        host.OnKeyCodePressed=function(_,key) if key==KEY_ESCAPE then self:Close() end end
+    end
     host.Think=function() update(self) end
     host.OnRemove=function(panel)
         if self.host~=panel then return end
@@ -157,11 +266,15 @@ function App:Open()
         if active then hook.Run("LumaClosed",self) end
     end
     local gen=self.generation
-    Luma.Fetch(self.id,function(doc,why)
+    local finished=false
+    local cancel=Luma.Fetch(self.id,function(doc,why)
+        finished=true
         if self.generation~=gen or not self:IsOpen() then return end
+        self.cancelFetch=nil
         if not doc then return fail(self,why) end
         mount(self,doc)
     end)
+    if not finished and gen==self.generation then self.cancelFetch=cancel end
     return self
 end
 function App:Reload()
@@ -174,7 +287,7 @@ hook.Add("LumaAssetChanged","Luma.Reload",function(id)
     for _,app in ipairs(Luma.Windows()) do if app.id==id then app:Reload() end end
 end)
 hook.Add("OnScreenSizeChanged","Luma.Clamp",function()
-    for app in pairs(open) do app:Resize(app.w,app.h) end
+    for _,app in ipairs(Luma.Windows()) do app:Resize(app.w,app.h) end
 end)
 hook.Add("ShutDown","Luma.Windows",function()
     for _,app in ipairs(Luma.Windows()) do app:Destroy() end

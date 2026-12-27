@@ -163,12 +163,27 @@ net.Receive("luma1.hello",function(bits,ply)
 end)
 net.Receive("luma1.get",function(bits,ply)
     local c=clients[ply]
-    if bits<66*8 or bits>1024 or not c or c.job or (c.nextGet or 0)>RealTime() then return end
-    c.nextGet=RealTime()+0.01
+    if bits<67*8 or bits>118*8 or not c then return end
+    -- Bound parsing work as well as outbound bandwidth. Normal traffic is at most
+    -- one request per received slice, with room for catalog changes and retries.
+    local now=RealTime()
+    c.tokens=math.min(32,(c.tokens or 32)+math.max(0,now-(c.lastGet or now))*24)
+    c.lastGet=now
+    if c.tokens<1 then return end
+    c.tokens=c.tokens-1
+    -- A foreground package can replace a preload after it made progress.
+    -- Keep the same aggregate scheduler and never keep two jobs for one player.
+    if c.job and (c.job.offset==0 or not c.job.pack.cfg.preload) then return end
     local id,hash=net.ReadString(),net.ReadString()
     local p=registry[id]
     if not p or p.hash~=hash then return end
-    c.job={id=id,pack=p,offset=0}
+    if c.job and c.job.id==id then return end
+    local offset=0
+    local header=(#id+#hash+2)*8
+    if bits==header+32 then offset=net.ReadUInt(32)
+    elseif bits~=header then return end
+    if offset>=#p.bytes then return end
+    c.job={id=id,pack=p,offset=offset}
 end)
 hook.Add("PlayerDisconnected","Luma.Cleanup",function(ply) clients[ply]=nil end)
 

@@ -1,5 +1,29 @@
 # Release notes
 
+## 0.4.2-alpha.1 · December 26, 2026
+
+- Reduced the cost of building many similar outbound JavaScript strings by varying a numeric comment at the start of each script. Both renderers keep the same JSON validation, escaping, message ordering and API. Payload counters still measure JSON bytes only.
+
+## 0.4.1-alpha.1 · December 26, 2026
+
+- The default view uses one HTML panel with a Luma-owned callback. Select `renderer="dhtml"` or `luma_renderer dhtml` for compatibility. Public event and request APIs are unchanged.
+- Hidden view budgets and profile estimates now account for texture padding. The same budget may evict large views sooner. The inspector identifies each renderer.
+- Luma Lab can test either renderer and compare plain panels, empty browsers, loaded documents, fresh views and retained views across six sizes.
+
+## 0.4.0-alpha.1 · December 26, 2026
+
+- Added client Lua page providers and JS page consumption with bounded requests, async consumers, cancellation and early stop.
+- Foreground fetches can interrupt one preload. Resume validates the ID, hash and byte range, then verifies the complete download. Added transfer counters and request throttling.
+- Added an optional read-only Scene Explorer demo with virtual rows, local filtering and 60-second retention.
+- Upgrade client and server modules together. A clean map reload or restart is required for new autorun files. The 0.3 release remains available separately.
+
+## 0.3.0-alpha.1 · December 26, 2026
+
+- Added timed retention, per-client limits for hidden panel count and estimated surface bytes, and automatic least-recently-hidden eviction. Existing boolean retention now respects the shared budgets.
+- Added targeted release, hidden-window trimming, expiry-aware reopen and lifecycle counters in the inspector and exported profiles.
+- Closing windows awaiting assets detaches pending callbacks. App state survives browser disposal. There is no cross-app DHTML pooling.
+- Expanded the optional in-game suite with lifetime, budget, timer and resumption tests.
+
 ## 0.2.0-alpha.1 · December 26, 2026
 
 - Added ordered JS and Lua event batches, state patches, scheduled flushes and key watchers. Fixed duplicate delivery when equivalent Lua tables serialize in a different order.

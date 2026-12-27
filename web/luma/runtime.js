@@ -99,6 +99,29 @@
         catch (err) { clearTimeout(timeout); pending.delete(id); reject(err); }
       });
     },
+    async eachPage(name, consume, options = {}) {
+      const {limit=100, filter, signal, maxPages=256} = options;
+      if (!valid(name) || typeof consume !== "function" || !Number.isInteger(limit) ||
+          limit < 1 || limit > 256 || !Number.isInteger(maxPages) || maxPages < 1 || maxPages > 4096)
+        throw new Error("Invalid paging options");
+      const check = () => { if (signal && signal.aborted) throw new Error("Paging cancelled"); };
+      let offset=0;
+      for (let i=0; i<maxPages; i++) {
+        check();
+        const page=await window.Luma.request(name,{offset,limit,filter});
+        check();
+        if (page && page.failure) throw new Error(page.failure);
+        if (!page || page.offset!==offset || typeof page.done!=="boolean")
+          throw new Error("Invalid page response");
+        const rows=page.rows===undefined ? [] : page.rows;
+        if (!Array.isArray(rows) || rows.length>limit || (!rows.length && !page.done))
+          throw new Error("Invalid page rows");
+        const stop=rows.length && (await consume(rows,offset))===false;
+        offset+=rows.length;
+        if (stop || page.done) return offset;
+      }
+      throw new Error("Page limit exceeded");
+    },
     close() { send("luma:close", {}); },
     _connect() {
       if (connected) return;

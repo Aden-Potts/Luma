@@ -1,4 +1,4 @@
-# Luma 0.2.0-alpha.1
+# Luma 0.4.2-alpha.1
 
 Build a Garry's Mod UI with separate HTML, CSS and JavaScript files. The server packages registered assets in memory. No npm, build tool or web host is required.
 
@@ -11,6 +11,7 @@ Extract `luma` and optionally `luma_example` directly into the server's `garrysm
 | `luma_example` | Client | Toggle the preloaded vanilla counter |
 | `luma_jquery` | Client | Toggle the lazy-loaded jQuery counter |
 | `luma_demo` | Client | Search 5,000 generated parts, simulate an order, resize the window or pin the HUD |
+| `luma_explorer` | Client | Inspect local entity classes, models, coordinates and distances. Refresh reads another snapshot |
 | `luma_hud` | Client | Toggle the input-transparent order summary |
 | `luma_inspect` | Client | Toggle the native window and package inspector |
 | `luma_profile` | Client | Print and write a snapshot to `data/luma/profile.json` |
@@ -96,7 +97,7 @@ Call `Luma.Register` again with the same ID and root to replace an app definitio
 ## Bridge and lifecycle
 
 - `Luma.Create(id, options)` returns an independent window. Options include `width`, `height`, `draggable` and `retain`. Put `data-luma-drag` on a drag handle.
-- `app:Open()` requests missing assets and opens a DHTML view. `app:Close()` removes the panel by default. Set `retain=true` to hide a ready view instead. Hidden documents may retain browser resources. `app:Destroy()` releases the view and handlers permanently.
+- `app:Open()` requests missing assets and opens the selected browser view. `app:Close()` removes the panel by default. Set `retain=true` to hide a ready view instead. Hidden documents may retain browser resources. `app:Destroy()` releases the view and handlers permanently.
 - `app:IsOpen()` and `app:IsReady()` distinguish visibility from bridge readiness. Client hooks include `LumaOpened(app)` on a fresh handshake, `LumaClosed(app)` and `LumaError(app, reason)`.
 - `app:SetState(table)` replaces the latest snapshot. It suppresses identical encoded states and sends the latest one when ready. `app:Emit(name, data)` sends a separate event. JavaScript `Luma.on(name, fn)` returns an unsubscribe function.
 - JavaScript `Luma.emit(name, data)` calls the client Lua handler registered with `app:On(name, function(data, app) ... end)`. Use `app:Off(name)` to unregister it. `await Luma.request(name, data)` resolves with that handler's synchronous return value or rejects on errors or timeout. Requests expire after ten seconds. Use JSON-safe values. Keep payloads below 64 KiB and queues under 64 messages. Event names starting with `luma:` are reserved.
@@ -123,6 +124,31 @@ Use `luma_refresh` after changing registered web files. Restart after adding new
 | `app:Stats()`, `Luma.Windows()`, `Luma.Profile()` | Get counters, a list of live or retained instances, or an inspector snapshot |
 
 Fresh handshakes fire `LumaOpened` after state and queued messages have been submitted. The browser's `ready` event signals connection and can precede the initial state. Subscribe before the handshake. `LumaResumed` fires when a retained hidden view is shown. Hidden views ignore incoming messages and may still run JS timers. Destroy views when finished. Escape requests close unless the page handles the key first.
+
+## Managing browser lifetime
+
+```lua
+local inventory = Luma.Create("inventory", {
+    width=720, height=480, retain=60
+})
+-- Closing hides a ready browser for up to 60 seconds.
+-- Reopening before eviction reuses that same document.
+```
+
+| retain | After Close |
+| --- | --- |
+| omitted, false or 0 | Remove the browser immediately |
+| positive number | Keep the browser for up to that many seconds after each close |
+| true | No expiry deadline. The client's retention limits still apply |
+
+Only fully ready windows qualify. A browser belongs to one app instance throughout its lifetime. Different windows never share DOM state, timers, or callbacks. Treat reuse as an optimization. Restore important state from Lua in case the view is evicted. Hiding a document does not guarantee its JS timers stop. Avoid retaining private content after logout.
+
+- `app:IsRetained()` tests whether the hidden document is still mounted. `app:Release()` discards that instance's hidden browser while preserving its Lua handlers, state and ability to reopen. It leaves visible windows alone. `app:Destroy()` is permanent.
+- `luma_retained_views 3` and `luma_retained_mib 16` set client budgets. Zero disables retention. Oldest hidden views leave first, including when budgets shrink. Reopening removes a window from the hidden list. A view too big to fit by itself is discarded immediately. Visible views are never evicted. A single timer checks every 250 ms while any view is retained. Opening also checks elapsed time.
+- `app:SurfaceBytes()` rounds width and height up to independent powers of two and multiplies them by four bytes per pixel. For example, 350 × 100 counts as 512 × 128, or 256 KiB. This bounds one RGBA surface equivalent. Browser processes, JS heap, GPU copies and native overhead can consume more. The separate document cache uses `luma_memory_mib`.
+- `luma_trim` or `Luma.Trim()` releases all hidden browsers. `LumaDiscarded(app, reason)` reports `expired`, `evicted` or `trimmed`. Normal destruction, external removal and asset invalidation are separate lifecycle paths.
+- `Luma.Resources()` reports live counts, hidden surface usage, limits, client Lua heap KiB, and cumulative creation, release, resume and discard counts. `luma_inspect` shows the budgets and remaining time. `luma_profile` exports the details.
+- When waiting on an asynchronous asset, `Luma.Fetch` returns a cancellation function. Closing a loading view detaches its callback. A shared download can still finish and populate the cache.
 
 ## State and throughput
 
@@ -155,8 +181,69 @@ Luma.batch([{name:"select", data:10}, {name:"confirm"}]);
 - `Luma.Fetch(id, callback)` calls `callback(document, source)` or `callback(nil, reason)`. A cache hit can be synchronous. `Luma.AssetInfo(id)` returns packed bytes, source, hash, disk policy, residency and optional progress. `Luma.Assets()` lists the catalog. A source is the last loading path, not a new download on every open.
 - The server sends one reliable slice per active player per interval with a rotating starting player. A 15-second stall triggers one retry. These budgets apply to package data, excluding headers, manifests and other addons. No application bridge traffic goes to the game server automatically.
 
+## Paging a large dataset
+
+Use a page provider for client Lua data that would overflow a single message. Keep pages within the regular 64 KiB envelope and field limits. The provider receives a zero-based offset, a requested row count, optional filter data, and its app. Return a dense array and a boolean indicating the last page. A final empty page is allowed.
+
+```lua
+-- inventory is a stable local array of small JSON-safe records.
+app:Provide("stock",function(offset,limit,filter,view)
+    local page={}
+    for i=offset+1,math.min(offset+limit,#inventory) do
+        page[#page+1]=inventory[i]
+    end
+    return page,offset+#page>=#inventory
+end)
+```
+
+```js
+async function populate(signal) {
+  const total = await Luma.eachPage("stock", async (rows, offset) => {
+    await renderPage(rows, offset);
+  }, {limit: 64, signal});
+  return total;
+}
+```
+
+Define `renderPage` in your app. Handle rejected promises at the caller. Return `false` from the consumer to stop after a page. Each invocation waits for the previous consumer before sending its next request. The result counts rows delivered. A supplied abort signal stops future requests and discards a late response once the in-flight request settles. It cannot interrupt a running Lua handler. Limit defaults to 100 (1–256), and maxPages defaults to 256 (1–4,096). Options also accept a JSON-safe `filter`. Validate it in Lua.
+
+Providers use the same namespace and synchronous return contract as `app:On`. Use `app:Off` to remove one. Keep a stable ordering during each scan. Do not run concurrent scans over a shared mutable snapshot. The optional Scene Explorer demonstrates this flow with 48-row pages, a local filter, and 60-second retention. It is a read-only development example. Only install samples on servers where you want them available.
+
+## Delivery and profiling
+
+A missing asset goes into a foreground FIFO when requested by an app. An unrelated disk hit can finish during a download. A foreground miss can pause one background preload at the next validated nonfinal chunk. The client keeps that prefix in memory and later asks for the remaining bytes by offset. The server accepts ranges only for a registered ID and matching package hash. The client verifies the entire reassembled package before use. A changed hash invalidates the partial data. There is no persisted partial download across connections.
+
+`Luma.Delivery()` and `Luma.Profile().delivery` expose cumulative bytes, chunks, completed network loads, memory and disk hits, evictions, retries, failed loads, cancellations and preload interruptions. The active and paused IDs, waiting package count, buffered packed bytes and resident document bytes reflect current usage. Bytes count accepted chunks and exclude transport headers and discarded in-flight chunks. The server retains one send job per player and applies the shared budget, per-player slice cap and a request token bucket.
+
 ## Deployment boundaries
 
-Install trusted code only. The HTML policy allows inline scripts and styles plus data images and fonts. Direct Lua execution from DHTML is disabled. This does not isolate untrusted script in the same document. A SHA-256 match verifies bytes against the server manifest and does not establish publisher identity. Never build executable code by concatenating player text. Keep permissions and authoritative changes in validated server-side game code.
+Install trusted code only. The HTML policy allows inline scripts and styles plus data images and fonts. The native bridge accepts a single string through `lumaNative.send`. The DHTML fallback disables direct Lua execution. This does not isolate untrusted script in the same document. A SHA-256 match verifies bytes against the server manifest and does not establish publisher identity. Never build executable code by concatenating player text. Keep permissions and authoritative changes in validated server-side game code.
 
 Use lowercase mounted web paths, self-contained classic scripts and unique app IDs. Work from a server folder install. Restart for new addon folders, framework Lua changes or newly included Lua modules. The watcher handles existing web assets only. Use `luma_refresh my_counter` if a timestamp misses an edit. Use `luma_watch 0` outside development. There are no required keybinds, CDNs or npm dependencies.
+
+## Browser selection and JavaScript functions
+
+The default `native` renderer uses a single built-in GMod HTML panel for layout, input and Chromium. Luma binds its own callback directly and sends JSON to the connected document. The client needs no extra binary. This still uses VGUI under the hood. The optional inspector also uses Derma.
+
+Set `renderer="dhtml"` in the options to use the earlier two-panel implementation, or run `luma_renderer dhtml` on the client to change the default for future instances. Use `luma_renderer native` to switch back. Explicit options take precedence. Check `app:Stats().renderer` in Lua. The native path omits DHTML helper functions. Use the public Luma APIs on either renderer.
+
+Register JavaScript functions in your own package and call them by event name. For example, include a heading with `id="title"` and add this in the app script.
+
+```js
+function updateTitle({ text }) {
+  document.getElementById("title").textContent = text;
+}
+const unsubscribe = Luma.on("title.update", updateTitle);
+```
+
+On the client, use the same window object each time the menu opens.
+
+```lua
+local menu = Luma.Create("my_menu", { renderer="native", retain=60 })
+local function showMenu(title)
+    menu:Open()
+    menu:Emit("title.update", {text=title})
+end
+```
+
+Use `app:On` and `Luma.request` for calls from JavaScript that need a Lua response. The page never selects arbitrary Lua functions. Reopening a retained window avoids repeated texture creation. A fresh window still creates a browser surface even with the direct bridge.

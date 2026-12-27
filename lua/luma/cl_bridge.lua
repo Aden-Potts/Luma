@@ -41,6 +41,9 @@ local function encode(packet)
     assert(json and #json<=limits.packet,"Luma packet exceeds 64 KiB")
     return json
 end
+-- Keep the start of successive scripts distinct. Similar long strings can be
+-- expensive to construct in GLua. Only a private integer enters the comment.
+local sequence=0
 local function deliver(app,json,count)
     local s=app.stats
     s.sent=s.sent+(count or 1)
@@ -48,7 +51,11 @@ local function deliver(app,json,count)
     s.bytesOut=s.bytesOut+#json
     -- Parse a string as JSON. Object keys such as __proto__ stay ordinary own properties.
     local safe=json:gsub("\\","\\\\"):gsub("'","\\'"):gsub("\226\128\168","\\u2028"):gsub("\226\128\169","\\u2029")
-    app.web:QueueJavascript("window.Luma._receive(JSON.parse('"..safe.."'));")
+    sequence=(sequence+1)%1000000
+    local prefix="//"..string.reverse(tostring(sequence)).."\n"
+    local script=prefix.."window.Luma._receive(JSON.parse('"..safe.."'));"
+    if app.renderer=="native" then app.web:RunJavascript(script)
+    else app.web:QueueJavascript(script) end
 end
 local function send(app,packet,count)
     local json=encode(packet)
@@ -88,14 +95,21 @@ function App:Flush()
     end
     return self
 end
+local defaultRenderer=CreateClientConVar("luma_renderer","native",true,false,"Default for new views: native or dhtml")
 function Luma.Create(id,options)
     assert(Luma.ValidID(id),"invalid application ID")
+    assert(options==nil or istable(options),"expected window options")
+    local policy=options and options.retain
+    assert(policy==nil or isbool(policy) or (isnumber(policy) and policy>=0 and policy<math.huge),
+        "retain must be a boolean or finite non-negative seconds")
     serial=serial+1
     App.serialCounter=serial
     options=table.Copy(options or {})
-    return setmetatable({id=id,serial=serial,options=options,handlers={},queue={},queuedBytes=0,
-        interactive=not options.hud,generation=0,values={},stats={sent=0,received=0,bytesOut=0,
-        bytesIn=0,callsOut=0,callsIn=0,rejected=0,errors=0,opens=0,suppressed=0,readyMs=0}},App)
+    local renderer=options.renderer or (defaultRenderer:GetString()=="dhtml" and "dhtml" or "native")
+    assert(renderer=="native" or renderer=="dhtml","expected native or dhtml renderer")
+    return setmetatable({id=id,serial=serial,renderer=renderer,options=options,handlers={},queue={},queuedBytes=0,
+        interactive=not options.hud,generation=0,values={},stats={renderer=renderer,sent=0,received=0,bytesOut=0,
+        bytesIn=0,callsOut=0,callsIn=0,rejected=0,errors=0,opens=0,resumes=0,discards=0,suppressed=0,readyMs=0}},App)
 end
 function App:Stats() return table.Copy(self.stats) end
 function App:IsOpen() return self.visible==true and IsValid(self.host) end
@@ -104,6 +118,24 @@ function App:On(name,fn)
     assert(not self.dead and eventName(name) and isfunction(fn),"invalid event handler")
     self.handlers[name]=fn
     return self
+end
+-- Pull only one bounded page at a time. The provider never needs the full dataset.
+function App:Provide(name,fn)
+    assert(isfunction(fn),"expected a page provider")
+    return self:On(name,function(query,view)
+        if not istable(query) or not isnumber(query.offset) or query.offset%1~=0 or query.offset<0
+            or query.offset>2147483647 or not isnumber(query.limit) or query.limit%1~=0
+            or query.limit<1 or query.limit>256 then
+            return {failure="Invalid page range"}
+        end
+        local rows,done=fn(query.offset,query.limit,query.filter,view)
+        if not istable(rows) or #rows>query.limit or not table.IsSequential(rows)
+            or not isbool(done) or (#rows==0 and not done) then
+            return {failure="Invalid page result"}
+        end
+        -- Empty Lua tables have ambiguous JSON shape. Omit the final empty array.
+        return {rows=#rows>0 and rows or nil,done=done,offset=query.offset}
+    end)
 end
 function App:Off(name)
     self.handlers[name]=nil
