@@ -1,0 +1,23 @@
+-- Save as lua/autorun/{{id}}.lua in your addon.
+-- The web files belong in web/{{id}}/ in the same addon.
+local function install()
+    if SERVER then
+        AddCSLuaFile()
+        Luma.Register("{{id}}", {
+            root = "web/{{id}}",
+            entry = "index.html",
+            styles = {{styles}},
+            scripts = {{scripts}},
+            requires = {{requires}}
+        })
+        return
+    end
+
+    local app = Luma.Create("{{id}}", {width={{width}}, height={{height}}, {{hud}}, retain=60})
+    app:SetState({{state}})
+
+    {{handlers}}
+
+    concommand.Add("{{id}}", function() app:Toggle() end)
+end
+if Luma then install() else hook.Add("LumaReady", "{{id}}", install) end

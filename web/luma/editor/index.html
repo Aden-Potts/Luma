@@ -1,0 +1,33 @@
+<div id="app">
+  <header data-luma-drag>
+    <strong>Luma editor</strong>
+    <select id="project" title="Project"></select>
+    <button id="new">New project</button>
+    <button id="addfile" hidden>Add file</button>
+    <span id="status"></span>
+    <button id="revert" title="Drop this draft and go back to the file on disk" hidden>Revert to disk</button>
+    <button id="preview" title="F5">Preview</button>
+    <button id="save" class="main" title="Ctrl+S" disabled>Save</button>
+    <button id="close" title="Close">&times;</button>
+  </header>
+  <nav id="files"></nav>
+  <section id="code">
+    <div id="gutter" aria-hidden="true"></div>
+    <pre id="paint" aria-hidden="true"></pre>
+    <textarea id="text" spellcheck="false" autocomplete="off" wrap="off" disabled aria-label="File contents"></textarea>
+    <div id="empty">Choose a project, or create one with <b>New project</b>.</div>
+  </section>
+  <footer>
+    <div id="tabs"><button id="tab-problems" class="on">Problems</button><button id="tab-events">Events</button><button id="clear">Clear</button></div>
+    <div id="problems" class="log"></div>
+    <div id="events" class="log" hidden></div>
+  </footer>
+  <i data-luma-resize></i>
+</div>
+<div id="shade" hidden><form id="dialog">
+  <h2 id="dialog-title"></h2>
+  <label>Name <input id="dialog-name" autocomplete="off" maxlength="48"></label>
+  <label id="dialog-kind">Start from <select id="dialog-template"></select></label>
+  <p id="dialog-error"></p>
+  <div><button type="button" id="dialog-cancel">Cancel</button><button class="main" id="dialog-ok">Create</button></div>
+</form></div>

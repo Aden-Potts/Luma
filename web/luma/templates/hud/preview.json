@@ -1,0 +1,8 @@
+{
+  "width": 300,
+  "height": 150,
+  "hud": true,
+  "x": 30,
+  "y": 30,
+  "state": { "name": "Player", "job": "Citizen", "health": 80, "armor": 35 }
+}

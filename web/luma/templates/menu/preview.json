@@ -1,0 +1,13 @@
+{
+  "width": 460,
+  "height": 340,
+  "state": {
+    "title": "Shop",
+    "money": "$1,250",
+    "items": [
+      { "id": 1, "name": "Medkit", "price": 150 },
+      { "id": 2, "name": "Armor", "price": 400 },
+      { "id": 3, "name": "Radio", "price": 75 }
+    ]
+  }
+}

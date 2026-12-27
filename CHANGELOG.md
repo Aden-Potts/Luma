@@ -1,5 +1,22 @@
 # Release notes
 
+## 0.6.0-alpha.1 · December 27, 2026
+
+This release is about building with Luma.
+
+- Added developer mode, `luma_dev 1` on the server. It is off by default and has no effect on players while off.
+- Added an in-game editor, `luma_edit`, with drafts, previews, highlighting, problems and an event log. It needs developer mode and superadmin.
+- Page errors now name the original file and line. Luma also reports events that nobody handles, in both directions.
+- Saving a stylesheet updates open windows in place. Developer mode watches files without `luma_watch`.
+- Added `luma_new` with `counter`, `menu` and `hud` templates, and `tools/luma.ps1` to create, export and update addons.
+- Added the optional `luma.ui` components and `luma.bind` attributes.
+- `Luma.Register` accepts `assets` and `icons` to embed images, fonts and silk icons.
+- Added `app:Toggle()`, `Luma.Problems()`, `Luma.Preview()` and the `luma_problems` and `luma_preview` commands.
+- Windows that open at the same time are much faster after the first time. Luma keeps up to two more browsers ready for two minutes after a window had to wait for one.
+- Rewrote the documentation. The full reference moved to `docs/reference.md`.
+- IDs `luma_editor` and `luma_desktop` are reserved.
+- Update client and server together and reload the map.
+
 ## 0.5.3-alpha.1 · December 26, 2026
 
 - Reopening a retained shared window is now about as quick as a native one when no other shared window is open. Before, new content often waited an extra browser frame, up to 17 ms.

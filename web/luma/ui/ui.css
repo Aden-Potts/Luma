@@ -1,0 +1,56 @@
+/* luma.ui. Change the variables on :root to restyle everything. */
+:root {
+  --lu-bg: #1b1f27; --lu-panel: #232935; --lu-raised: #2d3543; --lu-line: #3a4456;
+  --lu-text: #e8ecf3; --lu-dim: #9aa6b8; --lu-accent: #4c9be8; --lu-on-accent: #08131f;
+  --lu-good: #57c785; --lu-warn: #e8b64c; --lu-bad: #ef6b6b;
+  --lu-radius: 6px; --lu-gap: 10px; --lu-font: 14px "Segoe UI", Tahoma, sans-serif;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; font: var(--lu-font); color: var(--lu-text); }
+.lu-window { position: fixed; top: 0; right: 0; bottom: 0; left: 0; display: flex; flex-direction: column; background: var(--lu-bg); border: 1px solid var(--lu-line); border-radius: var(--lu-radius); overflow: hidden; }
+.lu-title { display: flex; align-items: center; gap: var(--lu-gap); padding: 8px 8px 8px 14px; background: var(--lu-panel); border-bottom: 1px solid var(--lu-line); font-weight: 600; user-select: none; cursor: default; }
+.lu-body { flex: 1; min-height: 0; overflow: auto; padding: 14px; }
+.lu-card { background: var(--lu-panel); border: 1px solid var(--lu-line); border-radius: var(--lu-radius); padding: 14px; }
+.lu-row { display: flex; align-items: center; gap: var(--lu-gap); }
+.lu-col { display: flex; flex-direction: column; gap: var(--lu-gap); }
+.lu-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: var(--lu-gap); }
+.lu-grow { flex: 1; min-width: 0; }
+.lu-dim { color: var(--lu-dim); }
+.lu-big { font-size: 28px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.lu-button { padding: 7px 14px; border: 1px solid var(--lu-line); border-radius: var(--lu-radius); background: var(--lu-raised); color: var(--lu-text); font: inherit; cursor: pointer; }
+.lu-button:hover { border-color: var(--lu-accent); }
+.lu-button:active { filter: brightness(.88); }
+.lu-button:disabled { opacity: .45; cursor: default; border-color: var(--lu-line); }
+.lu-button.lu-primary { background: var(--lu-accent); border-color: var(--lu-accent); color: var(--lu-on-accent); font-weight: 600; }
+.lu-button.lu-danger { border-color: var(--lu-bad); color: var(--lu-bad); }
+.lu-close { width: 28px; height: 28px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--lu-dim); font: 18px/1 sans-serif; cursor: pointer; }
+.lu-close:hover { background: var(--lu-bad); color: #fff; }
+.lu-button:focus-visible, .lu-input:focus-visible, .lu-tab:focus-visible, .lu-close:focus-visible { outline: 2px solid var(--lu-accent); outline-offset: 1px; }
+.lu-input { width: 100%; padding: 7px 10px; border: 1px solid var(--lu-line); border-radius: var(--lu-radius); background: var(--lu-bg); color: var(--lu-text); font: inherit; }
+input[type=range], input[type=checkbox] { accent-color: var(--lu-accent); }
+.lu-badge { display: inline-block; padding: 1px 8px; border-radius: 10px; background: var(--lu-raised); color: var(--lu-dim); font-size: 12px; }
+.lu-badge.lu-good, .lu-text-good { color: var(--lu-good); }
+.lu-badge.lu-warn, .lu-text-warn { color: var(--lu-warn); }
+.lu-badge.lu-bad, .lu-text-bad { color: var(--lu-bad); }
+progress.lu-bar { display: block; width: 100%; height: 10px; border: 0; border-radius: 5px; overflow: hidden; background: var(--lu-raised); appearance: none; -webkit-appearance: none; }
+progress.lu-bar::-webkit-progress-bar { background: var(--lu-raised); }
+progress.lu-bar::-webkit-progress-value { background: var(--lu-accent); }
+progress.lu-bar.lu-good::-webkit-progress-value { background: var(--lu-good); }
+progress.lu-bar.lu-bad::-webkit-progress-value { background: var(--lu-bad); }
+.lu-list { margin: 0; padding: 0; list-style: none; }
+.lu-list > * { display: flex; align-items: center; gap: var(--lu-gap); padding: 8px 10px; border-bottom: 1px solid var(--lu-line); }
+.lu-list > *:hover { background: var(--lu-raised); }
+.lu-table { width: 100%; border-collapse: collapse; }
+.lu-table th { text-align: left; color: var(--lu-dim); font-weight: 600; }
+.lu-table th, .lu-table td { padding: 6px 10px; border-bottom: 1px solid var(--lu-line); }
+.lu-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--lu-line); }
+.lu-tab { padding: 7px 14px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--lu-dim); font: inherit; cursor: pointer; }
+.lu-tab.lu-active { color: var(--lu-text); border-bottom-color: var(--lu-accent); }
+.lu-toasts { position: fixed; right: 12px; bottom: 12px; display: flex; flex-direction: column; gap: 6px; pointer-events: none; }
+.lu-toast { padding: 8px 14px; border-left: 3px solid var(--lu-accent); border-radius: 4px; background: var(--lu-raised); }
+.lu-toast.lu-good { border-color: var(--lu-good); }
+.lu-toast.lu-warn { border-color: var(--lu-warn); }
+.lu-toast.lu-bad { border-color: var(--lu-bad); }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: var(--lu-line); border-radius: 5px; }

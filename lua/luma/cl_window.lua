@@ -47,17 +47,30 @@ end
 -- one app once and is never returned, so no page state can cross between apps.
 local blank="<!doctype html><html><head></head><body></body></html>"
 local writeLimit=524288
-local spare
-local function dropSpare()
-    local p=spare
-    spare=nil
-    if IsValid(p) then p:Remove() end
+-- One spare normally. Windows opened together miss it, so each miss raises the
+-- target for a while. A session that never does this never pays for a second one.
+local spares={}
+local extra,extraUntil=0,0
+local function target()
+    if not warmEnabled:GetBool() then return 0 end
+    if extra>0 and SysTime()>=extraUntil then extra=0 end
+    return 1+extra
+end
+local function shrink()
+    for i=#spares,1,-1 do if not IsValid(spares[i]) then table.remove(spares,i) end end
+    local keep=target()
+    while #spares>keep do
+        local p=table.remove(spares)
+        p:Remove()
+    end
+    return keep
 end
 local function prepare()
-    if IsValid(spare) or not warmEnabled:GetBool() or not IsValid(LocalPlayer()) then return end
+    local keep=shrink()
+    if #spares>=keep or not IsValid(LocalPlayer()) then return end
     local p=vgui.Create("HTML")
     if not IsValid(p) then return end
-    spare=p
+    spares[#spares+1]=p
     p:SetSize(8,8)
     p:SetAlpha(0)
     p:SetMouseInputEnabled(false)
@@ -70,29 +83,41 @@ local function prepare()
         self:SetVisible(false)
     end
     p:SetHTML(blank)
+    -- One at a time, so refilling never starts several browsers in one frame.
+    if #spares<keep then timer.Create("Luma.Warm",0.1,1,prepare) end
 end
 function App.Prewarm(delay)
-    if not warmEnabled:GetBool() or IsValid(spare) then return end
+    if shrink()<=#spares then return end
     timer.Create("Luma.Warm",delay or 0.1,1,prepare)
 end
 hook.Add("InitPostEntity","Luma.Warm",function() App.Prewarm(1) end)
 cvars.AddChangeCallback("luma_warm",function()
-    if warmEnabled:GetBool() then App.Prewarm() else dropSpare() end
+    if warmEnabled:GetBool() then App.Prewarm() else extra=0 shrink() end
 end,"Luma.Warm")
 -- Callers own the returned panel. It may be a cold browser.
 function App.Browser()
-    local p=spare
-    App.Prewarm()
-    if IsValid(p) and p.lumaWarm then
-        spare=nil
-        totals.warmHits=totals.warmHits+1
-        p.OnDocumentReady=nil
-        p:SetAlpha(255)
-        p:SetVisible(true)
-        App.Prewarm()
-        return p
+    shrink()
+    for i,p in ipairs(spares) do
+        if p.lumaWarm then
+            table.remove(spares,i)
+            totals.warmHits=totals.warmHits+1
+            p.OnDocumentReady=nil
+            p:SetAlpha(255)
+            p:SetVisible(true)
+            App.Prewarm()
+            return p
+        end
     end
     totals.warmMisses=totals.warmMisses+1
+    if warmEnabled:GetBool() then
+        extra,extraUntil=math.min(2,target()),SysTime()+120
+        -- Game time can run faster than SysTime, so check again until it has shrunk.
+        timer.Create("Luma.WarmShrink",30,0,function()
+            shrink()
+            if extra==0 then timer.Remove("Luma.WarmShrink") end
+        end)
+        App.Prewarm()
+    end
     return vgui.Create("HTML")
 end
 -- Returns false when the caller should navigate with SetHTML instead.
@@ -115,7 +140,10 @@ function Luma.Resources()
             if not app:IsReady() then info.loading=info.loading+1 end
         end
     end
-    info.warm=IsValid(spare) and spare.lumaWarm==true
+    info.warm,info.spares=false,0
+    for _,p in ipairs(spares) do
+        if IsValid(p) and p.lumaWarm then info.warm,info.spares=true,info.spares+1 end
+    end
     info.shared=Shared.Stats()
     if info.shared.active then info.shared.bytes=sharedBytes() end
     info.luaKiB=collectgarbage("count")
@@ -135,6 +163,7 @@ local function release(app)
     app.generation=app.generation+1
     local host=app.host
     app.host,app.web,app.ready,app.sent,app.drag=nil,nil,nil,nil,nil
+    app.doc=nil
     app.outbox,app.outboxBytes=nil,0
     app.preparing,app.prepared=nil,nil
     app.dirty=nil
@@ -286,10 +315,11 @@ local function update(app)
     else app:SetPos(d.left+dx,d.top+dy) end
 end
 local function mount(app,doc)
+    app.doc=Luma.IsDev() and doc or nil
     if doc:find("<!--luma:jquery-->",1,true) then
         local jq=file.Read("html/js/thirdparty/jquery.js","GAME")
         if not jq or #jq==0 then return fail(app,"local jQuery unavailable") end
-        doc=doc:gsub("<!%-%-luma:jquery%-%->",function() return "<script>"..jq.."\n</script>" end,1)
+        doc=doc:gsub("<!%-%-luma:jquery%-%->",function() return "<script data-luma-jquery>"..jq.."\n</script>" end,1)
     end
     if app.desktop then
         app.web=app.host
@@ -452,6 +482,10 @@ function App:Mount()
     if not finished and gen==self.generation then self.cancelFetch=cancel end
     return self
 end
+function App:Toggle()
+    if self:IsOpen() then return self:Close() end
+    return self:Open()
+end
 function App:Reload()
     local active,ahead=self:IsOpen(),self.prepared or self.preparing
     release(self)
@@ -459,6 +493,8 @@ function App:Reload()
     return self
 end
 hook.Add("LumaAssetChanged","Luma.Reload",function(id)
+    -- Developer mode swaps stylesheets in place when nothing else changed.
+    if Luma.IsDev() and Luma.HotSwap then return Luma.HotSwap(id) end
     for _,app in ipairs(Luma.Windows()) do if app.id==id then app:Reload() end end
 end)
 hook.Add("OnScreenSizeChanged","Luma.Clamp",function()
@@ -466,6 +502,8 @@ hook.Add("OnScreenSizeChanged","Luma.Clamp",function()
 end)
 hook.Add("ShutDown","Luma.Windows",function()
     timer.Remove("Luma.Warm")
-    dropSpare()
+    timer.Remove("Luma.WarmShrink")
+    for _,p in ipairs(spares) do if IsValid(p) then p:Remove() end end
+    spares={}
     for _,app in ipairs(Luma.Windows()) do app:Destroy() end
 end)

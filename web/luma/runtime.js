@@ -1,5 +1,6 @@
 (() => {
   "use strict";
+  const dev = window.__lumaDev;
   const listeners = new Map(), pending = new Map(), queue = [];
   const encoder = typeof TextEncoder !== "undefined" && new TextEncoder();
   const valid = name => typeof name === "string" && /^[A-Za-z][\w:.-]{0,63}$/.test(name)
@@ -40,7 +41,10 @@
   }
   function publish(name, data) {
     const group = listeners.get(name);
-    if (!group) return;
+    if (!group) {
+      if (dev && name !== "state" && name !== "patch" && name !== "ready") dev.unheard(name);
+      return;
+    }
     for (const fn of Array.from(group)) {
       try { fn(data); } catch (err) { console.error("[Luma]", err); }
     }
@@ -94,6 +98,8 @@
       state = Object.freeze(next);
       publish("state", state);
       if (!full) publish("patch", data);
+    } else if (name.startsWith("luma:")) {
+      if (dev) dev.receive(name, data);
     } else publish(name, data);
   }
   window.Luma = Object.freeze({
@@ -183,6 +189,7 @@
     },
     _receive:receive
   });
+  if (dev) dev.connect(data => send("luma:error", data));
   document.addEventListener("keydown", e => {
     if (e.key === "Escape" && !e.defaultPrevented) Luma.close();
   });

@@ -1,0 +1,12 @@
+<main class="lu-window">
+  <header class="lu-title" data-luma-drag>
+    <span class="lu-grow">{{id}}</span>
+    <button class="lu-close" id="close" title="Close">&times;</button>
+  </header>
+  <div class="lu-body lu-col center">
+    <!-- data-luma-text shows a value from app:SetState({count=0}) -->
+    <output class="lu-big" data-luma-text="count"></output>
+    <!-- data-luma-click calls app:On("add", ...) in Lua -->
+    <button class="lu-button lu-primary" data-luma-click="add">Add one</button>
+  </div>
+</main>

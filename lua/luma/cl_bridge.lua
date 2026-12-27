@@ -101,6 +101,13 @@ local function deliver(app,json,count)
     app.outbox,app.outboxBytes={json},#json
     pending[#pending+1]=app
 end
+-- Developer packets. Pages only understand them when they were built in developer mode.
+function App:Dev(name,data)
+    if not Luma.IsDev() or not self.ready or not self:IsLive() or not IsValid(self.web) then return false end
+    local ok,json=pcall(encode,{name="luma:"..name,data=data})
+    if ok then deliver(self,json) end
+    return ok
+end
 local function send(app,json,count)
     if app:IsReady() then
         app:Flush()
@@ -357,6 +364,7 @@ local function invoke(app,name,data,id)
     if not fn then
         app.stats.rejected=app.stats.rejected+1
         err="Unknown event"
+        if Luma.IsDev() then hook.Run("LumaUnhandled",app,name,data) end
     else
         local ok,value=pcall(fn,data,app)
         if ok then result=value
@@ -364,6 +372,7 @@ local function invoke(app,name,data,id)
             app.stats.errors=app.stats.errors+1
             print("[Luma] "..app.id.."/"..name..": "..tostring(value))
             err="Handler failed"
+            if Luma.IsDev() then hook.Run("LumaHandlerError",app,name,tostring(value)) end
         end
     end
     if id>0 and app.web==web and connected(app) then
@@ -410,6 +419,7 @@ accept=function(self,msg,reject)
         hook.Run("LumaOpened",self)
         return
     end
+    if name=="luma:error" and Luma.IsDev() then hook.Run("LumaPageError",self,msg.data) return end
     if not self.ready then return reject() end
     if name=="luma:close" then self:Close() return end
     if name=="luma:drag" or name=="luma:resize" then self:BeginMove(name) return end
