@@ -89,6 +89,9 @@ Use `luma_refresh` after changing registered web files. Restart after adding new
 | Option or method | Behavior |
 | --- | --- |
 | `width`, `height`, `minWidth`, `minHeight`, `x`, `y` | Starts centered by default. Coordinates are screen pixels. Sizes and positions are clamped to the screen |
+| `snap=true` | A dragged window snaps to the screen edges and centre. Hold Alt to place it freely |
+| `remember=true` | Keeps the place, and the size if resizable, after the player moves the window. Stored on the client for each screen size. Pass a string to share or rename the entry. Not available with `renderer="shared"` |
+| `app:ResetPlace()` | Forgets that place and returns to the starting one |
 | `draggable=true`, `resizable=true` | Put `data-luma-drag` on a title bar and `data-luma-resize` on a bottom-right grip |
 | `hud=true` | Opens without a popup, mouse capture or keyboard focus |
 | `app:SetInteractive(bool)`, `app:Focus()` | Enable or disable input, or focus a visible interactive window |
@@ -97,6 +100,17 @@ Use `luma_refresh` after changing registered web files. Restart after adding new
 | `app:Stats()`, `Luma.Windows()`, `Luma.Profile()` | Get counters, a list of live or retained instances, or an inspector snapshot |
 
 Fresh handshakes fire `LumaOpened` after state and queued messages have been submitted. The browser's `ready` event signals connection and can precede the initial state. Subscribe before the handshake. `LumaResumed` fires when a retained hidden view is shown. Hidden views ignore incoming messages and may still run JS timers. Destroy views when finished. Escape requests close unless the page handles the key first.
+
+## Messages to players and the console
+
+```lua
+Luma.Chat(ply, "good", "Purchase complete")   -- server: a player, a list, or nil for everyone
+Luma.Chat("error", "Not enough money")        -- client: the local player
+Luma.Reply(ply, "warn", "Usage: my_command <name>")  -- server: chat for a player, console otherwise
+Luma.Print("error", "my_shop", "app.js:3", "x is not defined")  -- console, both sides
+```
+
+The kinds are `info`, `good`, `warn` and `error`. In `Luma.Print` the last value is the message and the ones before it say where it came from. Chat text is cut at about 400 bytes. Every message starts with a `[Luma]` tag.
 
 ## Managing browser lifetime
 

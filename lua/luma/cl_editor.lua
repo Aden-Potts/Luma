@@ -1,6 +1,8 @@
 -- The in-game editor's client half. It is a normal Luma window. Every file
 -- operation is a request that the server checks again.
 local app
+-- Typed commands answer in both places, because either one may be out of sight.
+local function say(text) Luma.Print("warn",text) Luma.Chat("warn",text) end
 local calls,serial={},0
 local uploads={}
 local function send(q)
@@ -117,9 +119,9 @@ local function create()
     app:On("clear",function() Luma.ClearProblems() end)
 end
 function Luma.OpenEditor(project)
-    if not Luma.IsDev() then print("[Luma] Set luma_dev 1 in the server console to use the editor.") return end
-    if not LocalPlayer():IsSuperAdmin() then print("[Luma] The editor is for superadmins.") return end
-    if not Luma.AssetInfo("luma_editor") then print("[Luma] The editor is still loading. Try again in a moment.") return end
+    if not Luma.IsDev() then say("Set luma_dev 1 in the server console to use the editor.") return end
+    if not LocalPlayer():IsSuperAdmin() then say("The editor is for superadmins.") return end
+    if not Luma.AssetInfo("luma_editor") then say("The editor is still loading. Try again in a moment.") return end
     if not app or app.dead then create() end
     app:Open()
     app:Emit("goto",{project=project})
@@ -132,7 +134,7 @@ concommand.Add("luma_preview",function(_,_,args)
     Luma.DevRequest("read",{project=id,file="preview.json"},function(data,err)
         local view,why
         if data then view,why=Luma.Preview(id,util.JSONToTable(data.text or "",false,true)) end
-        if not view then print("[Luma] "..tostring(err or why)) end
+        if not view then say(err or why) end
     end)
 end,nil,"Open a page with its preview.json state: luma_preview <project>")
 hook.Add("LumaDevMode","Luma.Editor",function(on)

@@ -15,7 +15,8 @@ local function add(app,kind,message,file,line)
     if #problems>=100 then table.remove(problems,1) end
     local p={app=app.id,kind=kind,message=message,file=file,line=line,count=1,time=os.time()}
     problems[#problems+1]=p
-    print(("[Luma] %s: %s%s"):format(app.id,file and file..(line and ":"..line or "").."  " or "",message))
+    if file then Luma.Print(kind=="warning" and "warn" or "error",app.id,file..(line and ":"..line or ""),message)
+    else Luma.Print(kind=="warning" and "warn" or "error",app.id,message) end
     hook.Run("LumaProblem",p)
     return p
 end
@@ -136,8 +137,10 @@ hook.Add("LumaDevMode","Luma.DevClient",function(on)
     problems={}
 end)
 concommand.Add("luma_problems",function()
-    if #problems==0 then print("[Luma] No problems reported.") end
+    if #problems==0 then Luma.Print("good","No problems reported.") end
     for _,p in ipairs(problems) do
-        print(("[Luma] %s: %s%s%s"):format(p.app,p.file and p.file..(p.line and ":"..p.line or "").."  " or "",p.message,p.count>1 and " (x"..p.count..")" or ""))
+        local kind=p.kind=="warning" and "warn" or "error"
+        local message=p.message..(p.count>1 and "  (x"..p.count..")" or "")
+        if p.file then Luma.Print(kind,p.app,p.file..(p.line and ":"..p.line or ""),message) else Luma.Print(kind,p.app,message) end
     end
 end)

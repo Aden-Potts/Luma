@@ -5,7 +5,16 @@
     <button class="lu-close" id="close" title="Close">&times;</button>
   </header>
   <div class="lu-body">
-    <ul class="lu-list" id="items"></ul>
+    <ul class="lu-list">
+      <!-- One row for each entry in "items". data-luma-send picks the value Lua receives. -->
+      <template data-luma-each="items" data-luma-key="id">
+        <li data-lu-enter="fade">
+          <span class="lu-grow" data-luma-text="item.name"></span>
+          <span class="lu-dim">$<span data-luma-text="item.price"></span></span>
+          <button class="lu-button" data-luma-click="buy" data-luma-send="item.id">Buy</button>
+        </li>
+      </template>
+    </ul>
     <p class="lu-dim" data-luma-hide="items">Nothing for sale.</p>
   </div>
 </main>

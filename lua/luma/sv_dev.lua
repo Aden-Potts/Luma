@@ -20,7 +20,7 @@ function Luma.Draft(path)
     if file.Exists(path,"GAME") and file.Time(path,"GAME")>file.Time(name,"DATA") then
         if not warned[path] then
             warned[path]=true
-            print("[Luma] "..path.." is newer on disk than its draft. Using the file on disk.")
+            Luma.Print("warn",path,"newer on disk than its draft, using the file on disk")
         end
         return
     end
@@ -107,7 +107,7 @@ local function loadProject(id)
     if not istable(data) then return end
     local ok,err=pcall(Luma.Register,id,{root="web/"..id,entry="index.html",
         styles=data.styles,scripts=data.scripts,requires=data.requires})
-    if ok then drafts[id]=true else print("[Luma] Draft "..id..": "..tostring(err)) end
+    if ok then drafts[id]=true else Luma.Print("error",id,"draft",(tostring(err):gsub("^.-%.lua:%d+: ",""))) end
 end
 
 Luma.Templates={"counter","menu","hud"}
@@ -171,6 +171,12 @@ local function luaFor(id,cfg)
     return (src:gsub("{{(%w+)}}",values))
 end
 
+-- Tells the other superadmins in chat.
+local function others(except,text,kind)
+    local list={}
+    for _,p in ipairs(player.GetHumans()) do if p~=except and p:IsSuperAdmin() then list[#list+1]=p end end
+    if #list>0 then Luma.Chat(list,kind or "info",text) end
+end
 local ops={}
 Luma.DevOps=ops
 function ops.list()
@@ -218,7 +224,8 @@ function ops.save(q,ply)
         Luma.Build.refresh(q.project)
         error((tostring(err):gsub("^.-:%d+: ","")),0)
     end
-    print(("[Luma] %s saved %s"):format(ply:Nick(),path))
+    Luma.Print("good",path,"saved by "..ply:Nick())
+    others(ply,ply:Nick().." saved "..path)
     return {hash=util.SHA256(q.text)}
 end
 -- Drops the draft and returns to the mounted file. A project that only exists as a draft keeps its files.
@@ -321,12 +328,16 @@ cvars.AddChangeCallback("luma_dev",function(_,old,new)
     apply()
     net.Start("luma1.devmode")
     net.Broadcast()
-    print("[Luma] Developer mode "..(Luma.IsDev() and "on. Drafts and page errors are live for everyone here." or "off. Drafts are ignored."))
+    local on=Luma.IsDev()
+    local text=on and "Developer mode is on. Drafts and page errors are live for everyone here." or "Developer mode is off. Drafts are ignored."
+    Luma.Print(on and "warn" or "good",text)
+    others(nil,text,on and "warn" or "good")
 end,"Luma.Dev")
 concommand.Add("luma_new",function(ply,_,args)
     if IsValid(ply) then return end
     local ok,err=Luma.NewProject(args[1] or "",args[2])
-    print("[Luma] "..(ok and "Created "..args[1]..". Edit it in game with luma_edit "..args[1] or tostring(err)))
+    if ok then Luma.Print("good",args[1],"created. Edit it in game with: luma_edit "..args[1])
+    else Luma.Print("error",err) end
 end,function(cmd,text)
     local out={}
     for _,name in ipairs(Luma.Templates) do out[#out+1]=cmd.." my_app "..name end

@@ -30,9 +30,10 @@ end
 function Luma.Profile() return snapshot() end
 concommand.Add("luma_profile",function()
     local data=snapshot()
-    print("[Luma] "..util.TableToJSON(data,true))
+    print(util.TableToJSON(data,true))
     file.CreateDir("luma")
     file.Write("luma/profile.json",util.TableToJSON(data,true))
+    Luma.Print("good","Saved to data/luma/profile.json")
 end)
 concommand.Add("luma_reload",function(_,_,args)
     for _,app in ipairs(Luma.Windows()) do if app.id==args[1] then app:Reload() end end

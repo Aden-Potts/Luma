@@ -1,5 +1,16 @@
 # Release notes
 
+## 0.7.0-alpha.1 · December 27, 2026
+
+- Console messages use colour, with a clear source for each error.
+- Added `Luma.Chat`, `Luma.Reply` and `Luma.Print` for coloured chat and console messages. The server can send chat to a player, a list or everyone.
+- Superadmins see in chat when developer mode changes or someone else saves a file.
+- Added keyed lists with `data-luma-each`, plus `data-luma-class` and `data-luma-send`. The `menu` template no longer needs JavaScript for its list.
+- Added components with automatic cleanup, `LumaBind.component`.
+- Added `LumaUI.animate` and `data-lu-enter`.
+- Windows can snap while dragged (`snap`) and return to where the player left them (`remember`, `app:ResetPlace()`).
+- An empty list now counts as empty for `data-luma-show` and `data-luma-hide`.
+
 ## 0.6.0-alpha.1 · December 27, 2026
 
 This release is about building with Luma.

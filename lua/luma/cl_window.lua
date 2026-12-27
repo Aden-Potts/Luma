@@ -155,6 +155,51 @@ function Luma.Windows()
     table.sort(list,function(a,b) return a.serial<b.serial end)
     return list
 end
+-- Windows with remember=true keep their place between sessions, per screen size.
+local placesFile="luma/windows.json"
+local places
+local function loadPlaces()
+    if places then return places end
+    local data=util.JSONToTable(file.Read(placesFile,"DATA") or "",false,true)
+    places={}
+    for key,p in pairs(istable(data) and data or {}) do
+        local good=isstring(key) and istable(p)
+        for _,name in ipairs({"x","y","w","h"}) do
+            local n=good and p[name]
+            if not isnumber(n) or n~=n or math.abs(n)>32768 then good=false end
+        end
+        if good then places[key]={x=p.x,y=p.y,w=p.w,h=p.h,time=isnumber(p.time) and p.time or 0} end
+    end
+    return places
+end
+local function placeKey(app)
+    local key=app.options.remember
+    if not key or app.renderer=="shared" then return end
+    return (isstring(key) and key or app.id).."@"..ScrW().."x"..ScrH()
+end
+local function savePlace(app)
+    local key=placeKey(app)
+    if not key or not app.moved then return end
+    app.moved=nil
+    local all=loadPlaces()
+    all[key]={x=app.x,y=app.y,w=app.w,h=app.h,time=os.time()}
+    while table.Count(all)>200 do
+        local oldest
+        for k,p in pairs(all) do if k~=key and (not oldest or p.time<all[oldest].time) then oldest=k end end
+        all[oldest]=nil
+    end
+    timer.Create("Luma.Places",1,1,function()
+        file.CreateDir("luma")
+        file.Write(placesFile,util.TableToJSON(loadPlaces()))
+    end)
+end
+function App.Recall(app)
+    local key=placeKey(app)
+    local p=key and loadPlaces()[key]
+    if not p then return end
+    app.x,app.y=p.x,p.y
+    if app.options.resizable then app.w,app.h=p.w,p.h end
+end
 local function release(app)
     untrack(app)
     if app.cancelFetch then app.cancelFetch() app.cancelFetch=nil end
@@ -222,6 +267,7 @@ end
 function App:Close()
     if self.dead or not self.visible then return self end
     self:FlushOutbox()
+    savePlace(self)
     self.visible=false
     self:ClearQueue()
     self.drag=nil
@@ -242,7 +288,7 @@ function App:Destroy()
     if active then hook.Run("LumaClosed",self) end
 end
 local function fail(app,why)
-    print("[Luma] "..app.id..": "..why)
+    if not Luma.IsDev() then Luma.Print("error",app.id,why) end
     release(app)
     app.stats.errors=app.stats.errors+1
     app.visible=false
@@ -304,15 +350,45 @@ function App:BeginMove(kind)
     if resize and not self.options.resizable or not resize and not self.options.draggable then return end
     self.drag={resize=resize,x=gui.MouseX(),y=gui.MouseY(),left=self.x,top=self.y,w=self.w,h=self.h}
 end
+-- Forgets a remembered place and returns to the starting position and size.
+function App:ResetPlace()
+    local key=placeKey(self)
+    if key and loadPlaces()[key] then
+        self.moved=true
+        savePlace(self)
+        places[key]=nil
+    end
+    self.x,self.y=nil,nil
+    return self:Resize(self.options.width or 720,self.options.height or 480)
+end
+local function snapTo(value,size,limit)
+    for _,edge in ipairs({0,(limit-size)/2,limit-size}) do
+        if math.abs(value-edge)<=12 then return edge end
+    end
+    return value
+end
 local function update(app)
     local d=app.drag
     if not d then return end
-    if not input.IsMouseDown(MOUSE_LEFT) or not system.HasFocus() then app.drag=nil return end
+    if not input.IsMouseDown(MOUSE_LEFT) or not system.HasFocus() then
+        app.drag=nil
+        savePlace(app)
+        return
+    end
     local dx,dy=gui.MouseX()-d.x,gui.MouseY()-d.y
     if d.resize then
         local sw,sh=area(app)
         app:Resize(math.min(sw-d.left,d.w+dx),math.min(sh-d.top,d.h+dy))
-    else app:SetPos(d.left+dx,d.top+dy) end
+    else
+        local x,y=d.left+dx,d.top+dy
+        -- Hold Alt to place a window freely.
+        if app.options.snap and not input.IsKeyDown(KEY_LALT) then
+            local sw,sh=area(app)
+            x,y=snapTo(x,app.w,sw),snapTo(y,app.h,sh)
+        end
+        app:SetPos(x,y)
+    end
+    if dx~=0 or dy~=0 then app.moved=true end
 end
 local function mount(app,doc)
     app.doc=Luma.IsDev() and doc or nil

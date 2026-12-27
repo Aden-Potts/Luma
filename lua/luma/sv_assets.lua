@@ -190,7 +190,7 @@ local function build(cfg,dev)
     assert(#doc<=limits.html,"document exceeds 4 MiB")
     local bytes=util.Compress(doc)
     assert(bytes and #bytes<=limits.packed,"package exceeds 1 MiB compressed")
-    if #bytes>256*1024 and not dev then print("[Luma] Large UI package: "..cfg.root.." ("..#bytes.." bytes)") end
+    if #bytes>256*1024 and not dev then Luma.Print("warn",cfg.root,"large package, "..math.Round(#bytes/1024).." KiB") end
     return {cfg=cfg,files=files,bytes=bytes,hash=util.SHA256(bytes),raw=#doc,dev=dev or nil}
 end
 
@@ -232,7 +232,7 @@ function Luma.Register(id,cfg)
     if not prev or prev.hash~=p.hash or prev.cfg.preload~=cfg.preload or prev.cfg.cache~=cfg.cache then
         notify()
     end
-    print(("[Luma] %s: %d raw, %d packed"):format(id,p.raw,#p.bytes))
+    Luma.Print("info",id,("%.1f KiB, %.1f KiB to download"):format(p.raw/1024,#p.bytes/1024))
     return p.hash
 end
 
@@ -326,7 +326,7 @@ local function refresh(only)
         if not only or only==id then
             local ok,candidate=pcall(build,p.cfg,Luma.IsDev() and id~="luma_editor")
             if not ok then
-                if failed[id]~=candidate then print("[Luma] "..(p.dev and not Luma.IsDev() and "Stopped serving " or "Keeping ")..id..": "..tostring(candidate)) end
+                if failed[id]~=candidate then Luma.Print("error",id,p.dev and not Luma.IsDev() and "not served" or "last working version kept",(tostring(candidate):gsub("^.-%.lua:%d+: ",""))) end
                 failed[id]=candidate
                 -- Never serve a developer build, which may hold drafts, once the mode is off.
                 if p.dev and not Luma.IsDev() then registry[id],changed=nil,true end
@@ -335,7 +335,7 @@ local function refresh(only)
                 registry[id]=candidate
                 if p.hash~=candidate.hash then
                     changed=true
-                    print("[Luma] Updated "..id)
+                    Luma.Print("good",id,"updated")
                 end
             end
         end
@@ -351,7 +351,7 @@ end)
 concommand.Add("luma_packages",function(ply)
     if IsValid(ply) then return end
     for id,p in SortedPairs(registry) do
-        print(("[Luma] %-24s %d files  %d raw  %d packed  %s"):format(id,table.Count(p.files),p.raw,#p.bytes,p.hash:sub(1,12)))
+        Luma.Print("info",("%-24s"):format(id),("%2d files  %7d raw  %6d packed  %s"):format(table.Count(p.files),p.raw,#p.bytes,p.hash:sub(1,12)))
     end
 end)
 timer.Create("Luma.Watch",1,0,function()

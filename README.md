@@ -1,4 +1,4 @@
-# Luma 0.6.0-alpha.1
+# Luma 0.7.0-alpha.1
 
 Build Garry's Mod interfaces with HTML, CSS and JavaScript. Your server sends the files to players. There is no npm, build step, web host or client download to install.
 
@@ -34,7 +34,7 @@ That is a complete window. The server registers its files with [`Luma.Register`]
 - **An in-game editor** with live preview, highlighting and a problems list.
 - **Errors that name your file and line**, in the page, the console and the editor.
 - **Live updates.** CSS changes apply without a reload. Other changes reload the page and keep your Lua state.
-- **Ready-made components** and HTML attributes that connect to Lua without JavaScript.
+- **Ready-made components**, and HTML attributes that connect text, lists and buttons to Lua without JavaScript.
 - **Project templates** and a tool that turns a draft into an addon.
 - **Fast windows.** See [performance](docs/performance.md) for measurements and advice.
 

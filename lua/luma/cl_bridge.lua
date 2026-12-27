@@ -222,6 +222,7 @@ function Luma.Create(id,options)
         parts={},stateBytes=0,stateFields=0,outboxBytes=0,
         interactive=not options.hud,generation=0,values={},stats={renderer=renderer,sent=0,received=0,bytesOut=0,
         bytesIn=0,callsOut=0,callsIn=0,rejected=0,errors=0,opens=0,resumes=0,discards=0,suppressed=0,readyMs=0}},App)
+    if options.remember then App.Recall(app) end
     if options.prepare and renderer~="dhtml" then App.QueuePrepare(app) end
     return app
 end
@@ -370,7 +371,7 @@ local function invoke(app,name,data,id)
         if ok then result=value
         else
             app.stats.errors=app.stats.errors+1
-            print("[Luma] "..app.id.."/"..name..": "..tostring(value))
+            if not Luma.IsDev() then Luma.Print("error",app.id,"app:On(\""..name.."\")",value) end
             err="Handler failed"
             if Luma.IsDev() then hook.Run("LumaHandlerError",app,name,tostring(value)) end
         end

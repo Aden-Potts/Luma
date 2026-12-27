@@ -55,7 +55,7 @@ local function finish(id,doc,source)
     else
         metrics.failures=metrics.failures+1
         stats[id]="error"
-        print("[Luma] "..id..": "..source)
+        Luma.Print("error",id,source)
     end
     local list=waiting[id] or {}
     waiting[id],retry[id]=nil,nil
@@ -213,7 +213,7 @@ net.Receive("luma1.data",function(bits)
     if doc and p.cache and disk:GetBool() then
         file.CreateDir("luma/v1")
         if file.Write(fileName(hash),bytes) then prune()
-        else print("[Luma] Disk write failed, using memory for "..id) end
+        else Luma.Print("warn",id,"disk write failed, using memory") end
     end
     finish(id,doc,doc and "network" or "invalid package")
     pump()
@@ -259,7 +259,7 @@ end
 concommand.Add("luma_stats",function()
     for id in SortedPairs(catalog) do
         local info=Luma.AssetInfo(id)
-        print(("[Luma] %-24s %7d bytes  %-12s %s"):format(id,info.bytes,info.source,info.hash:sub(1,12)))
+        Luma.Print("info",("%-24s"):format(id),("%7d bytes  %-12s %s"):format(info.bytes,info.source,info.hash:sub(1,12)))
     end
 end)
 
@@ -274,5 +274,5 @@ concommand.Add("luma_cache_clear",function()
     for _,name in ipairs(files) do
         if validHash(name:sub(1,-5)) then file.Delete(folder..name) end
     end
-    print("[Luma] Document cache cleared. Open windows stay mounted.")
+    Luma.Print("good","Document cache cleared. Open windows stay mounted.")
 end)
