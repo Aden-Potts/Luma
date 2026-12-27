@@ -162,7 +162,7 @@ end
 local function flush(self)
     if self.state and self.state~=self.sent then
         deliver(self,self.sent and self.dirty and patch(self) or snapshot(self))
-        self.sent=self.state
+        self.sent,self.stateAt=self.state,SysTime()
     end
     self.dirty=nil
     if #self.queue>0 then
@@ -172,9 +172,29 @@ local function flush(self)
     return self
 end
 function App:Flush()
-    if not self:IsReady() then return self end
+    if not (self:IsReady() or self.prepared and self.ready and IsValid(self.web)) then return self end
     return flush(self)
 end
+-- Chromium paints far less often than the game can render. State written every
+-- frame leaves at most once per 8 ms. A lone change still leaves immediately, and
+-- an event always carries pending state ahead of it.
+local late={}
+local function settle(app)
+    if SysTime()-(app.stateAt or 0)>=0.008 then return app:Flush() end
+    if not app.late then
+        app.late=true
+        late[#late+1]=app
+    end
+    return app
+end
+hook.Add("Think","Luma.State",function()
+    if #late==0 then return end
+    local now,keep=SysTime(),{}
+    for _,app in ipairs(late) do
+        if now-(app.stateAt or 0)>=0.008 then app.late=nil app:Flush() else keep[#keep+1]=app end
+    end
+    late=keep
+end)
 -- A document written into a warm browser holds these until its listeners exist.
 function App:Prime() return flush(self) end
 local defaultRenderer=CreateClientConVar("luma_renderer","native",true,false,"Default for new views: native or dhtml")
@@ -191,13 +211,18 @@ function Luma.Create(id,options)
     assert(renderer=="native" or renderer=="dhtml" or renderer=="shared","unknown renderer")
     assert(id~="luma_desktop","reserved desktop package")
     if renderer~="dhtml" then App.Prewarm() end
-    return setmetatable({id=id,serial=serial,renderer=renderer,options=options,handlers={},queue={},queuedBytes=0,
+    local app=setmetatable({id=id,serial=serial,renderer=renderer,options=options,handlers={},queue={},queuedBytes=0,
         parts={},stateBytes=0,stateFields=0,outboxBytes=0,
         interactive=not options.hud,generation=0,values={},stats={renderer=renderer,sent=0,received=0,bytesOut=0,
         bytesIn=0,callsOut=0,callsIn=0,rejected=0,errors=0,opens=0,resumes=0,discards=0,suppressed=0,readyMs=0}},App)
+    if options.prepare and renderer~="dhtml" then App.QueuePrepare(app) end
+    return app
 end
 function App:Stats() return table.Copy(self.stats) end
 function App:IsOpen() return self.visible==true and IsValid(self.host) end
+-- A page being prepared can talk to Lua before anyone sees it.
+function App:IsLive() return (self.visible==true or self.preparing==true or self.prepared==true) and IsValid(self.host) end
+local function connected(app) return app:IsLive() and app.ready==true and IsValid(app.web) end
 function App:IsReady() return self:IsOpen() and self.ready==true and IsValid(self.web) end
 function App:On(name,fn)
     assert(not self.dead and eventName(name) and isfunction(fn),"invalid event handler")
@@ -254,7 +279,7 @@ function App:SetState(data)
     self.full=encode({name="state",data=data})
     self.state,self.values,self.parts={},table.Copy(data),nil
     self.dirty,self.sent=nil,nil
-    return self:Flush()
+    return settle(self)
 end
 function App:GetState() return table.Copy(self.values) end
 function App:Patch(delta,remove,defer)
@@ -296,7 +321,7 @@ function App:Patch(delta,remove,defer)
         end
         self.state,self.stateBytes,self.stateFields,self.full={},bytes,fields,nil
     else self.stats.suppressed=self.stats.suppressed+1 end
-    if not defer then return self:Flush() end
+    if not defer then return settle(self) end
     if self:IsReady() and not self.scheduled then
         self.scheduled=true
         timer.Simple(0,function() self.scheduled=nil self:Flush() end)
@@ -341,9 +366,11 @@ local function invoke(app,name,data,id)
             err="Handler failed"
         end
     end
-    if id>0 and app.web==web and app:IsReady() then
+    if id>0 and app.web==web and connected(app) then
         local ok,json=pcall(encode,{id=id,data=result,error=err})
         if not ok then app.stats.errors=app.stats.errors+1 end
+        -- State the handler changed must arrive before its reply.
+        if app.state~=app.sent then flush(app) end
         deliver(app,ok and json or encode({id=id,error="Invalid response"}))
     end
 end
@@ -352,7 +379,7 @@ function App:Receive(raw)
     local s=self.stats
     local function reject() s.rejected=s.rejected+1 end
     s.callsIn=s.callsIn+1
-    if not self:IsOpen() or not isstring(raw) or #raw>limits.packet then return reject() end
+    if not self:IsLive() or not isstring(raw) or #raw>limits.packet then return reject() end
     s.bytesIn=s.bytesIn+#raw
     local msg=util.JSONToTable(raw,false,true)
     if raw:byte(1)~=91 then return accept(self,msg,reject) end
@@ -360,7 +387,7 @@ function App:Receive(raw)
     if not istable(msg) or #msg<1 or #msg>limits.batch or not table.IsSequential(msg) then return reject() end
     local gen=self.generation
     for _,item in ipairs(msg) do
-        if gen~=self.generation or not self:IsOpen() then return end
+        if gen~=self.generation or not self:IsLive() then return end
         accept(self,item,reject)
     end
 end
@@ -374,6 +401,11 @@ accept=function(self,msg,reject)
         s.opens=s.opens+1
         s.readyMs=(SysTime()-self.started)*1000
         timer.Remove("Luma.Ready."..self.serial)
+        if self.preparing then
+            flush(self)
+            App.Settle(self)
+            return
+        end
         self:Flush()
         hook.Run("LumaOpened",self)
         return
@@ -390,7 +422,7 @@ accept=function(self,msg,reject)
         end
         local gen=self.generation
         for _,v in ipairs(events) do
-            if gen~=self.generation or not self:IsReady() then break end
+            if gen~=self.generation or not connected(self) then break end
             invoke(self,v.name,v.data,0)
         end
         return

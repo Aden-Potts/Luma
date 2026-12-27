@@ -24,19 +24,22 @@ local function send(d,key,op,json)
 end
 local function geometry(app,focus)
     return util.TableToJSON({x=app.x,y=app.y,w=app.w,h=app.h,
-        visible=app.visible==true,input=app.interactive,focus=focus==true})
+        visible=app.visible==true,ahead=(app.preparing or app.prepared)==true,input=app.interactive,focus=focus==true})
 end
 local function refresh(d,focus)
     local panel=d.panel
     if not IsValid(panel) then return end
-    local visible,input=false,false
+    local visible,input,ahead=false,false,false
     for _,v in pairs(d.views) do
+        ahead=ahead or v.preparing==true
         if v.visible then
             visible=true
             input=input or v.interactive
         end
     end
-    panel:SetVisible(visible)
+    -- Stay mounted but transparent while the only views are being prepared.
+    panel:SetVisible(visible or ahead)
+    panel:SetAlpha(visible and 255 or 0)
     if input and (focus or not d.input) then
         panel:MakePopup()
         panel:MoveToFront()

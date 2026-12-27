@@ -39,8 +39,10 @@
     s.width = p.w + "px";
     s.height = p.h + "px";
     v.visible = p.visible;
+    v.ahead = p.ahead === true;
     v.input = p.input;
-    s.display = v.visible ? "block" : "none";
+    // Hidden frames keep their layout, so showing one again only needs a paint.
+    s.visibility = v.visible ? "visible" : "hidden";
     s.pointerEvents = v.input ? "auto" : "none";
     v.frame.tabIndex = v.input ? 0 : -1;
     if (active === v && (!v.visible || !v.input)) {
@@ -62,7 +64,7 @@
       const channel = new MessageChannel();
       v.port = channel.port1;
       v.port.onmessage = e => {
-        if (views.get(id) !== v || !v.visible) return;
+        if (views.get(id) !== v || !(v.visible || v.ahead)) return;
         if (e.data === null) { focus(v); return; }
         if (typeof e.data === "string" && e.data.length <= 65536) send(id, e.data);
       };

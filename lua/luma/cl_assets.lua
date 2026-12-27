@@ -236,6 +236,7 @@ timer.Create("Luma.Timeout",1,0,function()
     end
 end)
 
+function Luma.HasCatalog() return received end
 function Luma.AssetInfo(id)
     local p=catalog[id]
     local t=transfer and transfer.id==id and transfer or paused and paused.id==id and paused

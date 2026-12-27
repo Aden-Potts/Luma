@@ -1,5 +1,14 @@
 # Release notes
 
+## 0.5.2-alpha.1 · December 26, 2026
+
+- Added `app:Prepare()`, `app:IsPrepared()` and the `prepare=true` window option. A prepared window loads and paints out of sight, so its first open takes about as long as a reopen.
+- State written every frame is sent at most once per 8 ms. A lone change still leaves immediately, the last value always arrives, and events and replies always carry pending state ahead of them. `Flush()` still forces delivery.
+- Hidden shared frames keep their layout, which makes most shared reopens faster.
+- All hidden shared views together use one slot of `luma_retained_views`, since they live in one browser.
+- The spare browser is replaced after 0.1 seconds instead of 0.5.
+- Update client and server together and reload the map.
+
 ## 0.5.1-alpha.1 · December 26, 2026
 
 - New windows open into a pre-warmed blank browser. Set `luma_warm 0` on the client to turn this off. Documents over 512 KiB, and windows opened before the spare is ready, use the previous path.

@@ -73,7 +73,7 @@ local function prepare()
 end
 function App.Prewarm(delay)
     if not warmEnabled:GetBool() or IsValid(spare) then return end
-    timer.Create("Luma.Warm",delay or 0.5,1,prepare)
+    timer.Create("Luma.Warm",delay or 0.1,1,prepare)
 end
 hook.Add("InitPostEntity","Luma.Warm",function() App.Prewarm(1) end)
 cvars.AddChangeCallback("luma_warm",function()
@@ -136,6 +136,7 @@ local function release(app)
     local host=app.host
     app.host,app.web,app.ready,app.sent,app.drag=nil,nil,nil,nil,nil
     app.outbox,app.outboxBytes=nil,0
+    app.preparing,app.prepared=nil,nil
     app.dirty=nil
     open[app]=nil
     if app.desktop then Shared.Detach(app)
@@ -155,14 +156,36 @@ local function enforce()
         if app and app.expiresAt and now>=app.expiresAt then discard(app,"expired") end
     end
     local budget=maxSurface:GetInt()*1048576
-    while #hidden>maxViews:GetInt() or hiddenBytes()>budget do discard(hidden[1],"evicted") end
+    while hiddenBytes()>budget do discard(hidden[1],"evicted") end
+    -- Shared views live in one browser, so together they use one slot.
+    while true do
+        local first
+        local count,shared=0,false
+        for _,app in ipairs(hidden) do
+            if not app.desktop then count,first=count+1,first or app
+            elseif not shared then count,shared=count+1,true end
+        end
+        if count<=maxViews:GetInt() then break end
+        discard(first or hidden[1],"evicted")
+    end
 end
 function Luma.Trim()
     local copy={}
     for i,app in ipairs(hidden) do copy[i]=app end
     for _,app in ipairs(copy) do discard(app,"trimmed") end
 end
+-- Hides a live view and puts it under the shared retention limits.
+local function hide(app,seconds)
+    if app.desktop then Shared.Layout(app) else app.host:SetVisible(false) end
+    app.hiddenAt=SysTime()
+    if seconds then app.expiresAt=app.hiddenAt+seconds end
+    hidden[#hidden+1]=app
+    if #hidden==1 then timer.Create(sweep,0.25,0,enforce) end
+    if bytes(app)>maxSurface:GetInt()*1048576 then discard(app,"evicted") end
+    enforce()
+end
 function App:IsRetained() return self.hiddenAt~=nil end
+function App:IsPrepared() return self.prepared==true and self.hiddenAt~=nil end
 function App:Release()
     discard(self,"trimmed")
     return self
@@ -175,13 +198,7 @@ function App:Close()
     self.drag=nil
     local policy=self.options.retain
     if policy and policy~=0 and self.ready and IsValid(self.host) and IsValid(self.web) then
-        if self.desktop then Shared.Layout(self) else self.host:SetVisible(false) end
-        self.hiddenAt=SysTime()
-        if isnumber(policy) then self.expiresAt=self.hiddenAt+policy end
-        hidden[#hidden+1]=self
-        if #hidden==1 then timer.Create(sweep,0.25,0,enforce) end
-        if bytes(self)>maxSurface:GetInt()*1048576 then discard(self,"evicted") end
-        enforce()
+        hide(self,isnumber(policy) and policy or nil)
     else release(self) end
     hook.Run("LumaClosed",self)
     return self
@@ -242,6 +259,7 @@ end
 function App:SetInteractive(enable)
     self.interactive=enable==true
     self.drag=nil
+    if self.preparing then return self end
     if self.desktop then Shared.Layout(self,self.interactive) return self end
     for _,panel in ipairs({self.host,self.web~=self.host and self.web or nil}) do
         if IsValid(panel) then
@@ -292,8 +310,9 @@ local function mount(app,doc)
         web:Dock(FILL)
         web:SetAllowLua(false)
     end
-    web:SetMouseInputEnabled(app.interactive)
-    web:SetKeyboardInputEnabled(app.interactive)
+    local input=app.interactive and not app.preparing
+    web:SetMouseInputEnabled(input)
+    web:SetKeyboardInputEnabled(input)
     function web:OnBeginLoadingDocument()
         if self==app.web and self.bound then fail(app,"navigation blocked") end
     end
@@ -336,18 +355,61 @@ function App:Open()
         untrack(self)
     end
     local wasOpen=self:IsOpen()
+    local first=self.prepared or self.preparing
     self.visible=true
+    self.prepared,self.preparing=nil,nil
     if IsValid(self.host) then
-        if self.desktop then Shared.Layout(self,self.interactive)
+        if first then
+            if not self.desktop then self.host:SetAlpha(255) self.host:SetVisible(true) end
+            self:SetInteractive(self.interactive)
+        elseif self.desktop then Shared.Layout(self,self.interactive)
         else self.host:SetVisible(true) self:Focus() end
         self:Flush()
-        if not wasOpen and self:IsReady() then
+        if first then
+            -- The handshake already happened out of sight. Report it now.
+            if self:IsReady() then hook.Run("LumaOpened",self) end
+        elseif not wasOpen and self:IsReady() then
             totals.resumes=totals.resumes+1
             self.stats.resumes=self.stats.resumes+1
             hook.Run("LumaResumed",self)
         end
         return self
     end
+    return self:Mount()
+end
+-- Mount and paint out of sight, so the first Open costs the same as a reopen.
+function App:Prepare()
+    assert(not self.dead,"cannot prepare a destroyed application")
+    if IsValid(self.host) or self.renderer=="dhtml" then return self end
+    -- Skip work that the retention limits would discard straight away.
+    local w,h=self.w or self.options.width or 720,self.h or self.options.height or 480
+    local size=self.renderer=="shared" and sharedBytes() or textureAxis(w)*textureAxis(h)*4
+    if maxViews:GetInt()==0 or size>maxSurface:GetInt()*1048576 then return self end
+    self.preparing=true
+    return self:Mount()
+end
+function App.Settle(app)
+    -- Leave time for a first layout and paint before hiding the browser.
+    local gen=app.generation
+    timer.Simple(0.15,function()
+        if app.generation~=gen or not app.preparing or not IsValid(app.host) then return end
+        app.preparing,app.prepared=nil,true
+        hide(app)
+    end)
+end
+local autoPrepare={}
+function App.QueuePrepare(app)
+    autoPrepare[#autoPrepare+1]=app
+    -- One at a time, so joining never creates several browsers in one frame.
+    if timer.Exists("Luma.Prepare") then return end
+    timer.Create("Luma.Prepare",0.25,0,function()
+        if not IsValid(LocalPlayer()) or not Luma.HasCatalog() then return end
+        local next=table.remove(autoPrepare,1)
+        if not next then timer.Remove("Luma.Prepare") return end
+        if not next.dead and Luma.AssetInfo(next.id) then next:Prepare() end
+    end)
+end
+function App:Mount()
     self.started=SysTime()
     local host,why
     if self.renderer=="shared" then host,why=Shared.Acquire(self,update,fail)
@@ -357,6 +419,11 @@ function App:Open()
     self.host=host
     open[self]=true
     self:Resize(self.w or self.options.width or 720,self.h or self.options.height or 480)
+    if self.preparing and not self.desktop then
+        host:SetAlpha(0)
+        host:SetMouseInputEnabled(false)
+        host:SetKeyboardInputEnabled(false)
+    end
     self:SetInteractive(self.interactive)
     if self.renderer=="dhtml" then
         host.OnKeyCodePressed=function(_,key) if key==KEY_ESCAPE then self:Close() end end
@@ -377,7 +444,7 @@ function App:Open()
     local finished=false
     local cancel=Luma.Fetch(self.id,function(doc,why)
         finished=true
-        if self.generation~=gen or not self:IsOpen() then return end
+        if self.generation~=gen or not self:IsLive() then return end
         self.cancelFetch=nil
         if not doc then return fail(self,why) end
         mount(self,doc)
@@ -386,9 +453,9 @@ function App:Open()
     return self
 end
 function App:Reload()
-    local active=self:IsOpen()
+    local active,ahead=self:IsOpen(),self.prepared or self.preparing
     release(self)
-    if active then self:Open() end
+    if active then self:Open() elseif ahead then self:Prepare() end
     return self
 end
 hook.Add("LumaAssetChanged","Luma.Reload",function(id)

@@ -1,4 +1,4 @@
-# Luma 0.5.1-alpha.1
+# Luma 0.5.2-alpha.1
 
 Build a Garry's Mod UI with separate HTML, CSS and JavaScript files. The server packages registered assets in memory. No npm, build tool or web host is required.
 
@@ -153,9 +153,25 @@ Only fully ready windows qualify. A browser belongs to one app instance througho
 
 ## Warm browser
 
-Luma keeps one hidden, blank 8 × 8 browser ready and writes the next app's document into it, which avoids browser startup and a page navigation. Each spare serves one window once and is never reused, so nothing carries over between apps. A replacement is created about half a second after the last open. A window opened before then starts a new browser as before. On the test PC the idle spare used about 16 MiB of private memory in its own process, all of it released by `luma_warm 0`.
+Luma keeps one hidden, blank 8 × 8 browser ready and writes the next app's document into it, which avoids browser startup and a page navigation. Each spare serves one window once and is never reused, so nothing carries over between apps. A replacement is created about a tenth of a second after the last open. A window opened before then starts a new browser as before. On the test PC the idle spare used about 16 MiB of private memory in its own process, all of it released by `luma_warm 0`.
 
 The page connects after its own `load` handlers, and after jQuery ready callbacks when jQuery is present. Subscribe by then. Code that subscribes later, for example from its own timer, can miss early events and should read `Luma.getState()` or use `Luma.watch`.
+
+## Prepared windows
+
+```lua
+local menu = Luma.Create("quick_menu", {
+    width=260, height=200, renderer="shared", prepare=true, retain=true
+})
+-- Mounted after joining, one window at a time. The first Open is already painted.
+```
+
+- `prepare=true` prepares a registered app after the client joins. `app:Prepare()` does it on demand. Use `retain=true` as well to keep later opens fast.
+- A prepared page runs its scripts and can call Lua before it is seen. `IsOpen()` stays false, and `LumaOpened` fires on the first `Open`. State set in the meantime is delivered. Input stays off.
+- Prepared windows count toward the retention limits. Preparing is skipped when the window, or the whole shared workspace, exceeds `luma_retained_mib`. An evicted window opens normally.
+- `prepare` has no effect with the DHTML renderer.
+
+For many small HUDs and menus, prefer `renderer="shared"` with a compact workspace. On the test PC eight 250 × 120 windows used about 139 MiB as native browsers and 28 MiB shared.
 
 ## State and throughput
 
